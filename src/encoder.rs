@@ -364,8 +364,9 @@ impl SourceBlockEncoder {
     pub fn repair_packets(&self, start_repair_symbol_id: u32, packets: u32) -> Vec<EncodingPacket> {
         let start_encoding_symbol_id = start_repair_symbol_id
             + extended_source_block_symbols(self.source_symbols.len() as u32);
-        let mut result = vec![];
+        let mut result = Vec::with_capacity(packets as usize);
         let lt_symbols = num_lt_symbols(self.source_symbols.len() as u32);
+        let pi_symbols = num_pi_symbols(self.source_symbols.len() as u32);
         let sys_index = systematic_index(self.source_symbols.len() as u32);
         let p1 = calculate_p1(self.source_symbols.len() as u32);
         let symbol_size = self.intermediate_symbols.symbol_size();
@@ -374,7 +375,9 @@ impl SourceBlockEncoder {
             let mut data = vec![0u8; symbol_size];
             enc_into(
                 &mut data,
-                self.source_symbols.len() as u32,
+                lt_symbols,
+                pi_symbols,
+                p1,
                 &self.intermediate_symbols,
                 tuple,
             );
@@ -447,13 +450,14 @@ fn gen_intermediate_symbols_with_plan(
 #[allow(clippy::many_single_char_names)]
 fn enc_into(
     dest: &mut [u8],
-    source_block_symbols: u32,
+    lt_symbols: u32,
+    pi_symbols: u32,
+    p1: u32,
     intermediate_symbols: &SymbolSlab,
     source_tuple: (u32, u32, u32, u32, u32, u32),
 ) {
-    let w = num_lt_symbols(source_block_symbols);
-    let p = num_pi_symbols(source_block_symbols);
-    let p1 = calculate_p1(source_block_symbols);
+    let w = lt_symbols;
+    let p = pi_symbols;
     let (d, a, mut b, d1, a1, mut b1) = source_tuple;
 
     assert!(1 <= a && a < w);
@@ -548,7 +552,14 @@ mod tests {
         for i in 0..source_symbols.len() {
             let tuple = intermediate_tuple(i as u32, lt_symbols, sys_index, p1);
             let mut encoded = vec![0u8; SYMBOL_SIZE];
-            enc_into(&mut encoded, NUM_SYMBOLS, &intermediate_symbols, tuple);
+            enc_into(
+                &mut encoded,
+                lt_symbols,
+                num_pi_symbols(NUM_SYMBOLS),
+                p1,
+                &intermediate_symbols,
+                tuple,
+            );
             assert_eq!(source_symbols.get(i), &encoded[..]);
         }
     }
