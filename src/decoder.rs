@@ -844,4 +844,41 @@ mod codec_tests {
             );
         }
     }
+
+    // Decodes from repair packets only, which are all received at once and include some
+    // overhead. The solver does not use every row in that case, so this covers skipping the
+    // symbol operations on the unused rows.
+    #[test]
+    fn decode_with_overhead() {
+        let symbol_size = 8;
+        // Dense and sparse matrices
+        for sparse_threshold in [99_999, 0] {
+            for symbol_count in [10, 100] {
+                // With fewer than H extra symbols the HDPC rows are needed. With more, the
+                // decoder first tries without them.
+                for overhead in [1, 2, 5, 9, 20, 100] {
+                    let elements = symbol_size * symbol_count;
+                    let mut data: Vec<u8> = vec![0; elements];
+                    for element in &mut data {
+                        *element = rand::rng().random();
+                    }
+
+                    let config = ObjectTransmissionInformation::new(0, symbol_size as u16, 0, 1, 1);
+                    let encoder = SourceBlockEncoder::new(1, &config, &data);
+                    let repair_packets =
+                        encoder.repair_packets(0, (symbol_count + overhead) as u32);
+
+                    let mut decoder = SourceBlockDecoder::new(1, &config, elements as u64);
+                    decoder.set_sparse_threshold(sparse_threshold);
+                    let result = decoder.decode(repair_packets);
+
+                    assert_eq!(
+                        result,
+                        Some(data),
+                        "symbol_count={symbol_count} overhead={overhead} sparse_threshold={sparse_threshold}"
+                    );
+                }
+            }
+        }
+    }
 }

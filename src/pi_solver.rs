@@ -570,16 +570,35 @@ impl<T: BinaryMatrix> IntermediateSymbolDecoder<T> {
 
     #[inline(never)]
     fn apply_deferred_symbol_ops(&mut self) {
+        // Only the L symbols D[d[0]], ..., D[d[L-1]] are read after the operations have been
+        // applied (see end of section 5.4.2.1). When decoding with overhead, D has more symbols
+        // than that. The others belong to rows that were never chosen by the solver, so the
+        // operations on them do not need to be performed (see the closing note of section
+        // 5.4.2.2).
+        let mut used = vec![false; self.D.len()];
+        for i in 0..self.L {
+            used[self.d[i]] = true;
+        }
         for op in self.deferred_D_ops.iter() {
             match op {
                 SymbolOps::AddAssign { dest, src } => {
-                    self.D.add_assign(*dest, *src);
+                    if used[*dest] {
+                        // A symbol that was skipped must never be read. The source of an
+                        // operation is always a row that was chosen, so it is not skipped.
+                        assert!(used[*src]);
+                        self.D.add_assign(*dest, *src);
+                    }
                 }
                 SymbolOps::MulAssign { dest, scalar } => {
-                    self.D.mulassign_scalar(*dest, scalar);
+                    if used[*dest] {
+                        self.D.mulassign_scalar(*dest, scalar);
+                    }
                 }
                 SymbolOps::FMA { dest, src, scalar } => {
-                    self.D.fma(*dest, *src, scalar);
+                    if used[*dest] {
+                        assert!(used[*src]);
+                        self.D.fma(*dest, *src, scalar);
+                    }
                 }
                 SymbolOps::Reorder { order: _order } => {}
             }
