@@ -48,6 +48,7 @@ mod pi_solver;
 #[cfg(feature = "python")]
 mod python;
 mod rng;
+mod schedule;
 mod sparse_matrix;
 mod sparse_vec;
 mod symbol;
@@ -86,6 +87,8 @@ pub use crate::matrix::DenseBinaryMatrix;
 pub use crate::octet::Octet;
 #[cfg(feature = "benchmarking")]
 pub use crate::pi_solver::IntermediateSymbolDecoder;
+#[cfg(feature = "benchmarking")]
+pub use crate::schedule::Schedule;
 #[cfg(feature = "benchmarking")]
 pub use crate::sparse_matrix::SparseBinaryMatrix;
 #[cfg(feature = "benchmarking")]

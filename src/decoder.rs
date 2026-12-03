@@ -12,22 +12,13 @@ use crate::base::ObjectTransmissionInformation;
 use crate::base::intermediate_tuple;
 use crate::base::partition;
 use crate::constraint_matrix::enc_indices;
-use crate::constraint_matrix::generate_constraint_matrix;
-use crate::constraint_matrix::generate_constraint_matrix_no_hdpc;
 use crate::encoder::SPARSE_MATRIX_THRESHOLD;
-use crate::matrix::{BinaryMatrix, DenseBinaryMatrix};
-use crate::octet_matrix::DenseOctetMatrix;
 use crate::octets::add_assign;
-use crate::pi_solver::fused_inverse_mul_symbols;
-use crate::pi_solver::fused_inverse_mul_symbols_no_hdpc;
-use crate::sparse_matrix::SparseBinaryMatrix;
+use crate::schedule::Schedule;
 use crate::symbol::Symbol;
 use crate::symbol_slab::SymbolSlab;
-use crate::systematic_constants::num_hdpc_symbols;
-use crate::systematic_constants::num_ldpc_symbols;
 use crate::systematic_constants::{
-    calculate_p1, extended_source_block_symbols, num_intermediate_symbols, num_lt_symbols,
-    num_pi_symbols, systematic_index,
+    calculate_p1, extended_source_block_symbols, num_lt_symbols, num_pi_symbols, systematic_index,
 };
 use crate::util::int_div_ceil;
 #[cfg(feature = "serde_support")]
@@ -209,91 +200,6 @@ impl SourceBlockDecoder {
         }
     }
 
-    fn try_pi_decode(
-        &mut self,
-        constraint_matrix: impl BinaryMatrix,
-        hdpc_rows: DenseOctetMatrix,
-        symbols: SymbolSlab,
-    ) -> Option<Vec<u8>> {
-        let intermediate_symbols = match fused_inverse_mul_symbols(
-            constraint_matrix,
-            hdpc_rows,
-            symbols,
-            self.source_block_symbols,
-        ) {
-            (None, _) => return None,
-            (Some(s), _) => s,
-        };
-
-        let mut result = vec![0; self.symbol_size as usize * self.source_block_symbols as usize];
-        let params = EncodingParameters {
-            lt_symbols: num_lt_symbols(self.source_block_symbols),
-            pi_symbols: num_pi_symbols(self.source_block_symbols),
-            sys_index: systematic_index(self.source_block_symbols),
-            p1: calculate_p1(self.source_block_symbols),
-        };
-        let ss = self.symbol_size as usize;
-        let mut rebuilt_buf = vec![0u8; ss];
-        for i in 0..self.source_block_symbols as usize {
-            if let Some(ref symbol) = self.source_symbols[i] {
-                self.unpack_sub_blocks(&mut result, symbol.as_bytes(), i);
-            } else {
-                self.rebuild_source_symbol_into(
-                    &mut rebuilt_buf,
-                    &intermediate_symbols,
-                    i as u32,
-                    params,
-                );
-                self.unpack_sub_blocks(&mut result, &rebuilt_buf, i);
-            }
-        }
-
-        self.decoded = true;
-        return Some(result);
-    }
-
-    /// Attempt to decode without HDPC rows (pure GF(2) solve).
-    /// Returns None if the GF(2)-only system is rank-deficient.
-    fn try_pi_decode_no_hdpc(
-        &mut self,
-        constraint_matrix: impl BinaryMatrix,
-        symbols: SymbolSlab,
-    ) -> Option<Vec<u8>> {
-        let intermediate_symbols = match fused_inverse_mul_symbols_no_hdpc(
-            constraint_matrix,
-            symbols,
-            self.source_block_symbols,
-        ) {
-            (None, _) => return None,
-            (Some(s), _) => s,
-        };
-
-        let mut result = vec![0; self.symbol_size as usize * self.source_block_symbols as usize];
-        let params = EncodingParameters {
-            lt_symbols: num_lt_symbols(self.source_block_symbols),
-            pi_symbols: num_pi_symbols(self.source_block_symbols),
-            sys_index: systematic_index(self.source_block_symbols),
-            p1: calculate_p1(self.source_block_symbols),
-        };
-        let mut rebuilt_buf = vec![0u8; self.symbol_size as usize];
-        for i in 0..self.source_block_symbols as usize {
-            if let Some(ref symbol) = self.source_symbols[i] {
-                self.unpack_sub_blocks(&mut result, symbol.as_bytes(), i);
-            } else {
-                self.rebuild_source_symbol_into(
-                    &mut rebuilt_buf,
-                    &intermediate_symbols,
-                    i as u32,
-                    params,
-                );
-                self.unpack_sub_blocks(&mut result, &rebuilt_buf, i);
-            }
-        }
-
-        self.decoded = true;
-        Some(result)
-    }
-
     /// Adds packets to the decoder, returning the decoded source block once
     /// enough have been received.
     ///
@@ -350,100 +256,55 @@ impl SourceBlockDecoder {
         }
 
         // Case 3: we may have sufficient symbols to do a standard decoding
-        let s = num_ldpc_symbols(self.source_block_symbols) as usize;
-        let h = num_hdpc_symbols(self.source_block_symbols) as usize;
-        let l = num_intermediate_symbols(self.source_block_symbols) as usize;
-
+        let ss = self.symbol_size as usize;
         let mut encoded_isis = vec![];
+        let mut input_index = vec![];
+        let mut inputs: Vec<&[u8]> = vec![];
         for (i, source) in self.source_symbols.iter().enumerate() {
-            if source.is_some() {
+            if let Some(symbol) = source {
                 encoded_isis.push(i as u32);
+                input_index.push(inputs.len() as u32);
+                inputs.push(symbol.as_bytes());
             }
         }
         for i in self.source_block_symbols..num_extended_symbols {
+            // Padding symbols are zero, so they have no input
             encoded_isis.push(i);
+            input_index.push(crate::schedule::NONE);
         }
         for repair_packet in self.repair_packets.iter() {
             encoded_isis.push(repair_packet.payload_id.encoding_symbol_id() + num_padding_symbols);
+            input_index.push(inputs.len() as u32);
+            inputs.push(&repair_packet.data);
         }
 
-        // Case 3a: try to solve without HDPC rows (pure GF(2)) when we have enough overhead.
-        // This avoids expensive GF(256) operations in the solver.
-        // We need at least L total rows: S LDPC + encoded >= L, i.e. encoded >= K' + H.
-        let num_padding = (num_extended_symbols - self.source_block_symbols) as usize;
-        let num_repair = self.repair_packets.len();
-        let ss = self.symbol_size as usize;
-        if s + encoded_isis.len() >= l {
-            let total_no_hdpc =
-                s + self.received_source_symbols as usize + num_padding + num_repair;
-            let mut d_no_hdpc = SymbolSlab::with_zeros(total_no_hdpc, ss);
-            let mut row = s;
-            for symbol in self.source_symbols.iter().flatten() {
-                d_no_hdpc.get_mut(row).copy_from_slice(symbol.as_bytes());
-                row += 1;
-            }
-            for _i in self.source_block_symbols..num_extended_symbols {
-                // Padding row already zero
-                row += 1;
-            }
-            for repair_packet in self.repair_packets.iter() {
-                d_no_hdpc.get_mut(row).copy_from_slice(&repair_packet.data);
-                row += 1;
-            }
-            assert_eq!(row, total_no_hdpc);
+        let schedule = Schedule::build(self.source_block_symbols, &encoded_isis, &input_index)?;
+        let intermediate_symbols = SymbolSlab::from_bytes(schedule.execute(&inputs, ss), ss);
 
-            let result = if num_extended_symbols >= self.sparse_threshold {
-                let matrix = generate_constraint_matrix_no_hdpc::<SparseBinaryMatrix>(
-                    self.source_block_symbols,
-                    &encoded_isis,
-                );
-                self.try_pi_decode_no_hdpc(matrix, d_no_hdpc)
+        let mut result = vec![0; ss * self.source_block_symbols as usize];
+        let params = EncodingParameters {
+            lt_symbols: num_lt_symbols(self.source_block_symbols),
+            pi_symbols: num_pi_symbols(self.source_block_symbols),
+            sys_index: systematic_index(self.source_block_symbols),
+            p1: calculate_p1(self.source_block_symbols),
+        };
+        let mut rebuilt_buf = vec![0u8; ss];
+        for i in 0..self.source_block_symbols as usize {
+            if let Some(ref symbol) = self.source_symbols[i] {
+                self.unpack_sub_blocks(&mut result, symbol.as_bytes(), i);
             } else {
-                let matrix = generate_constraint_matrix_no_hdpc::<DenseBinaryMatrix>(
-                    self.source_block_symbols,
-                    &encoded_isis,
+                self.rebuild_source_symbol_into(
+                    &mut rebuilt_buf,
+                    &intermediate_symbols,
+                    i as u32,
+                    params,
                 );
-                self.try_pi_decode_no_hdpc(matrix, d_no_hdpc)
-            };
-            if result.is_some() {
-                return result;
+                self.unpack_sub_blocks(&mut result, &rebuilt_buf, i);
             }
-            // Reset decoded flag since the no-HDPC attempt may have set it on a false path
-            self.decoded = false;
         }
 
-        // Case 3b: standard decode with HDPC rows (slab-backed)
-        // See section 5.3.3.4.2. There are S + H zero symbols to start the D vector
-        let total = s + h + self.received_source_symbols as usize + num_padding + num_repair;
-        let mut d = SymbolSlab::with_zeros(total, ss);
-        let mut row = s + h;
-        for symbol in self.source_symbols.iter().flatten() {
-            d.get_mut(row).copy_from_slice(symbol.as_bytes());
-            row += 1;
-        }
-        for _i in self.source_block_symbols..num_extended_symbols {
-            // Padding row already zero
-            row += 1;
-        }
-        for repair_packet in self.repair_packets.iter() {
-            d.get_mut(row).copy_from_slice(&repair_packet.data);
-            row += 1;
-        }
-        assert_eq!(row, total);
-
-        if num_extended_symbols >= self.sparse_threshold {
-            let (constraint_matrix, hdpc) = generate_constraint_matrix::<SparseBinaryMatrix>(
-                self.source_block_symbols,
-                &encoded_isis,
-            );
-            self.try_pi_decode(constraint_matrix, hdpc, d)
-        } else {
-            let (constraint_matrix, hdpc) = generate_constraint_matrix::<DenseBinaryMatrix>(
-                self.source_block_symbols,
-                &encoded_isis,
-            );
-            self.try_pi_decode(constraint_matrix, hdpc, d)
-        }
+        self.decoded = true;
+        Some(result)
     }
 
     fn rebuild_source_symbol_into(
@@ -696,6 +557,49 @@ mod codec_tests {
             let start = packets.len() - elements_and_overhead as usize;
             decoder.decode(packets.drain(start..));
         }
+    }
+
+    // Every boundary of the K' table (K = K' and K = K' - 1), repaired from repair packets only,
+    // and from a random mix of half of the source packets plus repair packets
+    #[test]
+    #[ignore]
+    fn repair_table_boundaries_extended() {
+        use crate::systematic_constants::SYSTEMATIC_INDICES_AND_PARAMETERS;
+        let pool = threadpool::Builder::new().build();
+        let failed = Arc::new(AtomicU32::new(0));
+        for entry in SYSTEMATIC_INDICES_AND_PARAMETERS.iter() {
+            for symbol_count in [entry.0 as usize - 1, entry.0 as usize] {
+                let failed = failed.clone();
+                pool.execute(move || {
+                    if failed.load(Ordering::SeqCst) != 0 {
+                        return;
+                    }
+                    if !do_repair(symbol_count, 0, false) || !do_mixed_repair(symbol_count) {
+                        failed.store(symbol_count as u32, Ordering::SeqCst);
+                    }
+                })
+            }
+        }
+        pool.join();
+        assert_eq!(0, failed.load(Ordering::SeqCst));
+    }
+
+    fn do_mixed_repair(symbol_count: usize) -> bool {
+        let symbol_size = 8;
+        let elements = symbol_size * symbol_count;
+        let mut data: Vec<u8> = vec![0; elements];
+        for element in &mut data {
+            *element = rand::rng().random();
+        }
+        let config = ObjectTransmissionInformation::new(0, 8, 0, 1, 1);
+        let encoder = SourceBlockEncoder::new(1, &config, &data);
+        let mut packets = encoder.source_packets();
+        packets.shuffle(&mut rand::rng());
+        packets.truncate(symbol_count / 2);
+        let missing = symbol_count - packets.len();
+        packets.extend(encoder.repair_packets(0, (missing + missing / 20 + 4) as u32));
+        let mut decoder = SourceBlockDecoder::new(1, &config, elements as u64);
+        decoder.decode(packets) == Some(data)
     }
 
     fn repair(sparse_threshold: u32, max_symbols: usize, progress: bool, pre_plan: bool) {

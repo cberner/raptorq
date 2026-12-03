@@ -60,7 +60,7 @@ pub fn enc_indices<F: FnMut(usize)>(
 }
 
 #[allow(non_snake_case)]
-fn generate_hdpc_rows(Kprime: usize, S: usize, H: usize) -> DenseOctetMatrix {
+pub(crate) fn generate_hdpc_rows(Kprime: usize, S: usize, H: usize) -> DenseOctetMatrix {
     let mut matrix = DenseOctetMatrix::new(H, Kprime + S + H, 0);
     // Compute G_HDPC using recursive formulation, since this is much faster than a
     // naive matrix multiplication approach

@@ -13,8 +13,9 @@ use crate::base::partition;
 use crate::constraint_matrix::generate_constraint_matrix;
 use crate::matrix::DenseBinaryMatrix;
 use crate::octets::add_assign;
-use crate::operation_vector::{SymbolOps, perform_op};
+use crate::operation_vector::SymbolOps;
 use crate::pi_solver::fused_inverse_mul_symbols;
+use crate::schedule::Schedule;
 use crate::sparse_matrix::SparseBinaryMatrix;
 use crate::symbol_slab::SymbolSlab;
 use crate::systematic_constants::extended_source_block_symbols;
@@ -174,7 +175,7 @@ impl Encoder {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde_support", derive(Serialize, Deserialize))]
 pub struct SourceBlockEncodingPlan {
-    operations: Vec<SymbolOps>,
+    schedule: Schedule,
     source_symbol_count: u16,
 }
 
@@ -182,11 +183,21 @@ impl SourceBlockEncodingPlan {
     // Generates an encoding plan that is valid for any combination of data length and symbol size
     // where ceil(data_length / symbol_size) = symbol_count
     pub fn generate(symbol_count: u16) -> SourceBlockEncodingPlan {
-        // TODO: refactor pi_solver, so that we don't need this dummy data to generate a plan
-        let symbols = SymbolSlab::with_zeros(symbol_count as usize, 1);
-        let (_, ops) = gen_intermediate_symbols(&symbols, 1, SPARSE_MATRIX_THRESHOLD);
+        let extended = extended_source_block_symbols(symbol_count as u32);
+        let isis: Vec<u32> = (0..extended).collect();
+        // Padding symbols are zero, so they have no input
+        let inputs: Vec<u32> = isis
+            .iter()
+            .map(|&isi| {
+                if isi < symbol_count as u32 {
+                    isi
+                } else {
+                    crate::schedule::NONE
+                }
+            })
+            .collect();
         SourceBlockEncodingPlan {
-            operations: ops.unwrap(),
+            schedule: Schedule::build(symbol_count as u32, &isis, &inputs).unwrap(),
             source_symbol_count: symbol_count,
         }
     }
@@ -301,7 +312,7 @@ impl SourceBlockEncoder {
             let intermediate_symbols = gen_intermediate_symbols_with_plan(
                 &source_symbols,
                 config.symbol_size() as usize,
-                &plan.operations,
+                &plan.schedule,
             );
             return SourceBlockEncoder {
                 source_block_id,
@@ -312,16 +323,17 @@ impl SourceBlockEncoder {
 
         #[cfg(not(feature = "std"))]
         {
-            let (intermediate_symbols, _operations) = gen_intermediate_symbols(
+            let plan = SourceBlockEncodingPlan::generate(source_symbols.len() as u16);
+            let intermediate_symbols = gen_intermediate_symbols_with_plan(
                 &source_symbols,
                 config.symbol_size() as usize,
-                SPARSE_MATRIX_THRESHOLD,
+                &plan.schedule,
             );
 
             return SourceBlockEncoder {
                 source_block_id,
                 source_symbols,
-                intermediate_symbols: intermediate_symbols.unwrap(),
+                intermediate_symbols,
             };
         }
     }
@@ -339,7 +351,7 @@ impl SourceBlockEncoder {
         let intermediate_symbols = gen_intermediate_symbols_with_plan(
             &source_symbols,
             config.symbol_size() as usize,
-            &plan.operations,
+            &plan.schedule,
         );
 
         SourceBlockEncoder {
@@ -431,18 +443,15 @@ fn gen_intermediate_symbols(
 
     (intermediate_symbols, operations)
 }
-#[allow(non_snake_case)]
 fn gen_intermediate_symbols_with_plan(
     source_block: &SymbolSlab,
     symbol_size: usize,
-    operation_vector: &[SymbolOps],
+    schedule: &Schedule,
 ) -> SymbolSlab {
-    let mut D = create_d(source_block, symbol_size);
-
-    for op in operation_vector {
-        perform_op(op, &mut D);
-    }
-    D
+    let inputs: Vec<&[u8]> = (0..source_block.len())
+        .map(|i| source_block.get(i))
+        .collect();
+    SymbolSlab::from_bytes(schedule.execute(&inputs, symbol_size), symbol_size)
 }
 
 // Allocation-free Enc[] function, as defined in section 5.3.5.3.
