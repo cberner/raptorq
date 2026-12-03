@@ -10,10 +10,123 @@ use crate::symbol::Symbol;
 #[cfg(feature = "serde_support")]
 use serde::{Deserialize, Serialize};
 
+// Alignment of the first symbol of a slab allocated by `AlignedBytes::zeroed`. This is the size of
+// a cache line, and of the widest vectors used by the routines in `octets.rs`.
+const SLAB_ALIGNMENT: usize = 64;
+
+/// Byte buffer which, when created with `zeroed()`, starts on a `SLAB_ALIGNMENT` boundary.
+///
+/// The symbol operations of the PI solver read and write whole vector registers (up to 64 bytes)
+/// at a time. The allocator only guarantees 16 byte alignment for a `Vec<u8>`, in which case
+/// most of those loads and stores straddle two cache lines.
+///
+/// The alignment is obtained without `unsafe`, by over-allocating and skipping the first few
+/// bytes. Everything other than the alignment (equality, ordering, hashing, serialization)
+/// behaves exactly like the logical byte slice.
+pub(crate) struct AlignedBytes {
+    buffer: Vec<u8>,
+    // The logical content is buffer[start..start + len]
+    start: usize,
+    len: usize,
+}
+
+impl AlignedBytes {
+    pub(crate) fn zeroed(len: usize) -> Self {
+        let buffer = vec![0u8; len + SLAB_ALIGNMENT - 1];
+        let start = buffer.as_ptr().align_offset(SLAB_ALIGNMENT);
+        // align_offset() is allowed to fail, in which case the buffer is simply left unaligned
+        let start = if start < SLAB_ALIGNMENT { start } else { 0 };
+        AlignedBytes { buffer, start, len }
+    }
+}
+
+// Takes ownership of the bytes without copying them. The result is not necessarily aligned.
+impl From<Vec<u8>> for AlignedBytes {
+    fn from(buffer: Vec<u8>) -> Self {
+        AlignedBytes {
+            start: 0,
+            len: buffer.len(),
+            buffer,
+        }
+    }
+}
+
+impl core::ops::Deref for AlignedBytes {
+    type Target = [u8];
+
+    #[inline(always)]
+    fn deref(&self) -> &[u8] {
+        &self.buffer[self.start..self.start + self.len]
+    }
+}
+
+impl core::ops::DerefMut for AlignedBytes {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut [u8] {
+        &mut self.buffer[self.start..self.start + self.len]
+    }
+}
+
+impl Clone for AlignedBytes {
+    fn clone(&self) -> Self {
+        // The clone is a new allocation, so it has to be aligned again
+        let mut result = AlignedBytes::zeroed(self.len);
+        result.copy_from_slice(self);
+        result
+    }
+}
+
+impl core::fmt::Debug for AlignedBytes {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Debug::fmt(&**self, f)
+    }
+}
+
+impl PartialEq for AlignedBytes {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl Eq for AlignedBytes {}
+
+impl PartialOrd for AlignedBytes {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for AlignedBytes {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        (**self).cmp(&**other)
+    }
+}
+
+impl core::hash::Hash for AlignedBytes {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        (**self).hash(state);
+    }
+}
+
+// Serialized exactly like the `Vec<u8>` that it replaces
+#[cfg(feature = "serde_support")]
+impl Serialize for AlignedBytes {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (**self).serialize(serializer)
+    }
+}
+
+#[cfg(feature = "serde_support")]
+impl<'de> Deserialize<'de> for AlignedBytes {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::<u8>::deserialize(deserializer).map(AlignedBytes::from)
+    }
+}
+
 /// Contiguous slab storage for symbols.
 ///
 /// Instead of `Vec<Symbol>` (one heap allocation per symbol), this stores all
-/// symbol data in a single `Vec<u8>`. Symbol `i` occupies bytes
+/// symbol data in a single buffer. Symbol `i` occupies bytes
 /// `[i * symbol_size .. (i+1) * symbol_size]`.
 ///
 /// This gives much better spatial locality for the row operations in the PI
@@ -22,7 +135,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, PartialOrd, Eq, Ord, Hash)]
 #[cfg_attr(feature = "serde_support", derive(Serialize, Deserialize))]
 pub struct SymbolSlab {
-    data: Vec<u8>,
+    data: AlignedBytes,
     count: usize,
     symbol_size: usize,
     mapping: Option<Vec<usize>>,
@@ -32,7 +145,7 @@ impl SymbolSlab {
     /// Create a slab with `count` symbols, all zeroed.
     pub fn with_zeros(count: usize, symbol_size: usize) -> Self {
         SymbolSlab {
-            data: vec![0u8; count * symbol_size],
+            data: AlignedBytes::zeroed(count * symbol_size),
             count,
             symbol_size,
             mapping: None,
@@ -49,7 +162,7 @@ impl SymbolSlab {
         );
         SymbolSlab {
             count: data.len() / symbol_size,
-            data,
+            data: data.into(),
             symbol_size,
             mapping: None,
         }
@@ -204,7 +317,7 @@ impl SymbolSlab {
         assert!(self.mapping.is_none(), "gather called with active mapping");
         let ss = self.symbol_size;
         let new_count = indices.len();
-        let mut data = vec![0u8; new_count * ss];
+        let mut data = AlignedBytes::zeroed(new_count * ss);
         for (new_pos, &old_pos) in indices.iter().enumerate() {
             data[new_pos * ss..(new_pos + 1) * ss]
                 .copy_from_slice(&self.data[old_pos * ss..(old_pos + 1) * ss]);
@@ -239,6 +352,44 @@ mod tests {
         assert_eq!(slab.get(2), &[9, 10, 11, 12]);
         let back = slab.into_symbols();
         assert_eq!(back, symbols);
+    }
+
+    #[test]
+    fn zeroed_is_aligned() {
+        for len in [0, 1, 63, 64, 65, 1280, 100_000] {
+            let bytes = AlignedBytes::zeroed(len);
+            assert_eq!(bytes.len(), len);
+            assert_eq!(bytes.as_ptr() as usize % SLAB_ALIGNMENT, 0);
+            assert!(bytes.iter().all(|x| *x == 0));
+
+            let slab = SymbolSlab::with_zeros(len + 1, 3);
+            assert_eq!(slab.get(0).as_ptr() as usize % SLAB_ALIGNMENT, 0);
+            assert_eq!(slab.clone().get(0).as_ptr() as usize % SLAB_ALIGNMENT, 0);
+        }
+    }
+
+    #[test]
+    fn alignment_does_not_affect_comparisons() {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        let symbols: Vec<u8> = (0..200).map(|x| x as u8).collect();
+        let unaligned = SymbolSlab::from_bytes(symbols.clone(), 4);
+        let mut aligned = SymbolSlab::with_zeros(50, 4);
+        assert_ne!(aligned, unaligned);
+        assert!(aligned < unaligned);
+        aligned.copy_block_from(0, &symbols);
+        assert_eq!(aligned.as_bytes(), &symbols[..]);
+        assert_eq!(aligned, unaligned);
+        assert_eq!(aligned.clone(), unaligned);
+        assert_eq!(aligned.cmp(&unaligned), core::cmp::Ordering::Equal);
+        assert_eq!(format!("{aligned:?}"), format!("{unaligned:?}"));
+
+        let mut aligned_hasher = DefaultHasher::new();
+        aligned.hash(&mut aligned_hasher);
+        let mut unaligned_hasher = DefaultHasher::new();
+        unaligned.hash(&mut unaligned_hasher);
+        assert_eq!(aligned_hasher.finish(), unaligned_hasher.finish());
     }
 
     #[test]
