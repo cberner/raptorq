@@ -586,6 +586,41 @@ impl<T: BinaryMatrix> IntermediateSymbolDecoder<T> {
         }
     }
 
+    // Removes operations whose result is never used. Only the L symbols D[d[0]], ..., D[d[L-1]]
+    // are read after the operations have been applied (see end of section 5.4.2.1), so an
+    // operation is needed only if its destination is one of those symbols, or is later used as
+    // the source of an operation that is itself needed. This is the case for the row operations
+    // on rows that are never chosen in the first phase, when decoding with overhead (see the
+    // closing note of section 5.4.2.2).
+    fn remove_dead_symbol_ops(&mut self) {
+        if self.D.len() == self.L {
+            // Every symbol is part of the result, so every operation is needed
+            return;
+        }
+        let mut live = vec![false; self.D.len()];
+        for i in 0..self.L {
+            live[self.d[i]] = true;
+        }
+        let mut keep = vec![true; self.deferred_D_ops.len()];
+        for (index, op) in self.deferred_D_ops.iter().enumerate().rev() {
+            match op {
+                SymbolOps::AddAssign { dest, src } | SymbolOps::FMA { dest, src, .. } => {
+                    if live[*dest] {
+                        live[*src] = true;
+                    } else {
+                        keep[index] = false;
+                    }
+                }
+                SymbolOps::MulAssign { dest, .. } => {
+                    keep[index] = live[*dest];
+                }
+                SymbolOps::Reorder { .. } => {}
+            }
+        }
+        let mut keep = keep.into_iter();
+        self.deferred_D_ops.retain(|_| keep.next().unwrap());
+    }
+
     // Returns true iff all elements in A between [start_row, end_row)
     // and [start_column, end_column) are zero
     #[cfg(debug_assertions)]
@@ -1359,6 +1394,7 @@ impl<T: BinaryMatrix> IntermediateSymbolDecoder<T> {
             return (None, None);
         }
 
+        self.remove_dead_symbol_ops();
         self.apply_deferred_symbol_ops();
 
         // See end of section 5.4.2.1
