@@ -279,7 +279,7 @@ impl SourceBlockDecoder {
         }
 
         let schedule = Schedule::build(self.source_block_symbols, &encoded_isis, &input_index)?;
-        let intermediate_symbols = SymbolSlab::from_bytes(schedule.execute(&inputs, ss), ss);
+        let intermediate_symbols = schedule.execute(&inputs, ss);
 
         let mut result = vec![0; ss * self.source_block_symbols as usize];
         let params = EncodingParameters {

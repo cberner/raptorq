@@ -451,7 +451,7 @@ fn gen_intermediate_symbols_with_plan(
     let inputs: Vec<&[u8]> = (0..source_block.len())
         .map(|i| source_block.get(i))
         .collect();
-    SymbolSlab::from_bytes(schedule.execute(&inputs, symbol_size), symbol_size)
+    schedule.execute(&inputs, symbol_size)
 }
 
 // Allocation-free Enc[] function, as defined in section 5.3.5.3.

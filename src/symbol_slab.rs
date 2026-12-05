@@ -40,6 +40,13 @@ impl AlignedBytes {
     }
 }
 
+impl AlignedBytes {
+    pub(crate) fn truncate(&mut self, len: usize) {
+        assert!(len <= self.len);
+        self.len = len;
+    }
+}
+
 // Takes ownership of the bytes without copying them. The result is not necessarily aligned.
 impl From<Vec<u8>> for AlignedBytes {
     fn from(buffer: Vec<u8>) -> Self {
@@ -222,6 +229,26 @@ impl SymbolSlab {
             "as_bytes called with active mapping"
         );
         &self.data
+    }
+
+    #[inline]
+    pub(crate) fn as_bytes_mut(&mut self) -> &mut [u8] {
+        assert!(
+            self.mapping.is_none(),
+            "as_bytes_mut called with active mapping"
+        );
+        &mut self.data
+    }
+
+    /// Drops all but the first `count` symbols.
+    pub(crate) fn truncate(&mut self, count: usize) {
+        assert!(
+            self.mapping.is_none(),
+            "truncate called with active mapping"
+        );
+        assert!(count <= self.count);
+        self.data.truncate(count * self.symbol_size);
+        self.count = count;
     }
 
     #[inline(always)]
