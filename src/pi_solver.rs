@@ -15,6 +15,7 @@ use crate::octet::Octet;
 use crate::octet_matrix::DenseOctetMatrix;
 use crate::octets::BinaryOctetVec;
 use crate::operation_vector::SymbolOps;
+use crate::rng::rand;
 use crate::symbol_slab::SymbolSlab;
 use crate::systematic_constants::num_hdpc_symbols;
 use crate::systematic_constants::num_intermediate_symbols;
@@ -452,6 +453,21 @@ pub struct IntermediateSymbolDecoder<T: BinaryMatrix> {
 
 #[allow(non_snake_case)]
 impl<T: BinaryMatrix> IntermediateSymbolDecoder<T> {
+    /// Creates a solver for the constraint matrix of a block with `num_source_symbols` symbols.
+    ///
+    /// The first phase derives the symbol operations for the HDPC rows from the definition of
+    /// G_HDPC in section 5.3.3.3, instead of from `hdpc_rows`, and uses the symbol of the first
+    /// HDPC row as scratch space. Callers must therefore uphold both of the following:
+    /// - `hdpc_rows` are exactly the HDPC rows which RFC 6330 defines for this block size, in
+    ///   their original order, as returned by `generate_constraint_matrix()`. Rows that merely
+    ///   have the same solutions, such as a row multiplied by a constant, are not supported:
+    ///   the returned symbols will be incorrect.
+    /// - the symbols of the HDPC rows, `symbols[S..(S + H)]`, are zero, as section 5.3.3.4.2
+    ///   requires.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a symbol of an HDPC row is not zero.
     pub fn new(
         matrix: T,
         hdpc_rows: DenseOctetMatrix,
@@ -508,6 +524,13 @@ impl<T: BinaryMatrix> IntermediateSymbolDecoder<T> {
         let H = num_hdpc_symbols(num_source_symbols) as usize;
         // See section 5.3.3.4.2, Figure 5.
         for i in 0..H {
+            // record_hdpc_symbol_ops() relies on the symbols of the HDPC rows being zero.
+            // This is a fold, instead of all(), so that it's vectorized and cheap to check
+            assert_eq!(
+                temp.D.get(S + i).iter().fold(0, |acc, x| acc | x),
+                0,
+                "symbols of the HDPC rows must be zero"
+            );
             temp.swap_rows(S + i, num_rows - H + i);
             #[cfg(debug_assertions)]
             temp.X.swap_rows(S + i, num_rows - H + i);
@@ -819,16 +842,11 @@ impl<T: BinaryMatrix> IntermediateSymbolDecoder<T> {
                     if leading_value != Octet::zero() {
                         // Addition is equivalent to subtraction
                         let beta = &leading_value / &temp_value;
-                        self.fma_rows_with_pi(
-                            temp,
-                            row + (self.A.height() - num_hdpc_rows),
-                            beta,
-                            // self.i is the only non-PI column which can have a nonzero,
-                            // since all the rest were column swapped into the PI submatrix.
-                            Some(temp),
-                            Some(&pi_octets),
-                            0,
-                        );
+                        // self.i is the only non-PI column which can have a nonzero,
+                        // since all the rest were column swapped into the PI submatrix.
+                        // The symbol operations for the HDPC rows are recorded all at once
+                        // by record_hdpc_symbol_ops(), after the loop
+                        self.fma_hdpc_row(temp, row, beta, temp, &pi_octets);
                         // It's safe to skip updating the selection helper, since it will never
                         // select an HDPC row
                     }
@@ -839,6 +857,10 @@ impl<T: BinaryMatrix> IntermediateSymbolDecoder<T> {
             self.u += r - 1;
             #[cfg(debug_assertions)]
             self.first_phase_verify();
+        }
+
+        if num_hdpc_rows > 0 {
+            self.record_hdpc_symbol_ops(num_hdpc_rows);
         }
 
         self.record_symbol_ops(0);
@@ -1258,7 +1280,14 @@ impl<T: BinaryMatrix> IntermediateSymbolDecoder<T> {
     }
 
     fn fma_rows(&mut self, i: usize, iprime: usize, beta: Octet, start_col: usize) {
-        self.fma_rows_with_pi(i, iprime, beta, None, None, start_col);
+        if let Some(ref hdpc) = self.A_hdpc_rows {
+            // HDPC rows are stored separately, and are handled by fma_hdpc_row()
+            assert!(i < self.A.height() - hdpc.height());
+            assert!(iprime < self.A.height() - hdpc.height());
+        }
+        assert_eq!(&beta, &Octet::one());
+        self.record_fma_rows(i, iprime, beta);
+        self.A.add_assign_rows(iprime, i, start_col);
     }
 
     fn record_fma_rows(&mut self, i: usize, iprime: usize, beta: Octet) {
@@ -1278,47 +1307,116 @@ impl<T: BinaryMatrix> IntermediateSymbolDecoder<T> {
         }
     }
 
-    fn fma_rows_with_pi(
+    // Adds row i of A, multiplied by beta, to the given HDPC row. Only the matrix is updated:
+    // the corresponding symbol operations are recorded by record_hdpc_symbol_ops()
+    fn fma_hdpc_row(
         &mut self,
         i: usize,
-        iprime: usize,
+        hdpc_row: usize,
         beta: Octet,
-        #[allow(unused_variables)] only_non_pi_nonzero_column: Option<usize>,
-        pi_octets: Option<&BinaryOctetVec>,
-        start_col: usize,
+        #[allow(unused_variables)] only_non_pi_nonzero_column: usize,
+        pi_octets: &BinaryOctetVec,
     ) {
-        self.record_fma_rows(i, iprime, beta.clone());
+        let hdpc = self.A_hdpc_rows.as_mut().unwrap();
+        // Adding HDPC rows to other rows isn't supported, since it should never happen
+        assert!(i < self.A.height() - hdpc.height());
+        // Only update the V section of HDPC rows, for debugging. (they will never be read)
+        #[cfg(debug_assertions)]
+        {
+            let col = only_non_pi_nonzero_column;
+            let multiplicand = self.A.get(i, col);
+            let mut value = hdpc.get(hdpc_row, col);
+            value.fma(&multiplicand, &beta);
+            hdpc.set(hdpc_row, col, value);
+        }
 
-        if let Some(ref mut hdpc) = self.A_hdpc_rows {
-            let first_hdpc_row = self.A.height() - hdpc.height();
-            // Adding HDPC rows to other rows isn't supported, since it should never happen
-            assert!(i < first_hdpc_row);
-            if iprime >= first_hdpc_row {
-                // Only update the V section of HDPC rows, for debugging. (they will never be read)
-                #[cfg(debug_assertions)]
-                {
-                    let col = only_non_pi_nonzero_column.unwrap();
-                    let multiplicand = self.A.get(i, col);
-                    let mut value = hdpc.get(iprime - first_hdpc_row, col);
-                    value.fma(&multiplicand, &beta);
-                    hdpc.set(iprime - first_hdpc_row, col, value);
-                }
+        // Handle this part separately, since it's in the dense U part of the matrix
+        hdpc.fma_sub_row(hdpc_row, self.A.width() - pi_octets.len(), &beta, pi_octets);
+    }
 
-                // Handle this part separately, since it's in the dense U part of the matrix
-                let octets = pi_octets.unwrap();
-                hdpc.fma_sub_row(
-                    iprime - first_hdpc_row,
-                    self.A.width() - octets.len(),
-                    &beta,
-                    octets,
-                );
-            } else {
-                assert_eq!(&beta, &Octet::one());
-                self.A.add_assign_rows(iprime, i, start_col);
+    // Records the symbol operations that eliminate the first i columns from the HDPC rows.
+    // Must be called at the end of the first phase.
+    //
+    // Eliminating column t from an HDPC row adds the symbol of row t to the symbol of that
+    // HDPC row, multiplied by the HDPC row's value in column t. The first phase never changes
+    // that value before column t is eliminated, so it's the entry of G_HDPC in the original
+    // column c[t]. Recording those operations directly takes one FMA per HDPC row for every t.
+    //
+    // Instead this uses G_HDPC = MT * GAMMA (section 5.3.3.3). Let x[j] be the symbol of the
+    // row which eliminated original column j, or zero if that column is in U. Since GAMMA is
+    // lower triangular with GAMMA[j][k] = alpha^(j - k), y = GAMMA * x can be computed with
+    // y[j] = alpha * y[j - 1] + x[j]. Every column of MT, except for the last, contains exactly
+    // two ones, so multiplying by MT is then two additions of y[j] per column, plus one FMA
+    // per HDPC row for the last column.
+    //
+    // No spare symbol is needed for y: it's accumulated in the symbol of the first HDPC row.
+    // That relies on the symbols of the HDPC rows being zero up to this point, which is true
+    // because D starts with S + H zero symbols (section 5.3.3.4.2), and on the columns of MT,
+    // other than the last, each summing to zero, so that what's owed to the first HDPC row is
+    // the sum of what was added to all the others.
+    #[allow(non_snake_case)]
+    fn record_hdpc_symbol_ops(&mut self, H: usize) {
+        // MT and GAMMA have K' + S columns
+        let columns = self.L - H;
+        let first_hdpc_row = self.A.height() - H;
+        // The row whose symbol is used to accumulate y
+        let accumulator = first_hdpc_row;
+
+        // Maps each original column index to the row which eliminated it. These are all
+        // columns of MT, because the remaining H columns of A are PI columns (see Errata 2),
+        // which are in U from the start.
+        let mut pivot_rows = vec![None; columns];
+        for row in 0..self.i {
+            pivot_rows[self.c[row]] = Some(row);
+        }
+
+        // False while y is known to be zero, so that those operations can be skipped
+        let mut nonzero = false;
+        for j in 0..columns {
+            if nonzero {
+                self.debug_symbol_mul_ops += 1;
+                self.deferred_D_ops.push(SymbolOps::MulAssign {
+                    dest: self.d[accumulator],
+                    scalar: Octet::alpha(1),
+                });
             }
-        } else {
-            assert_eq!(&beta, &Octet::one());
-            self.A.add_assign_rows(iprime, i, start_col);
+            if let Some(row) = pivot_rows[j] {
+                self.record_fma_rows(row, accumulator, Octet::one());
+                nonzero = true;
+            }
+            // The last column of MT is handled below
+            if nonzero && j < columns - 1 {
+                let rand6 = rand((j + 1) as u32, 6u32, H as u32) as usize;
+                let rand7 = rand((j + 1) as u32, 7u32, (H - 1) as u32) as usize;
+                for h in [rand6, (rand6 + rand7 + 1) % H] {
+                    // The accumulator's own row is fixed up at the end
+                    if h != 0 {
+                        self.record_fma_rows(accumulator, first_hdpc_row + h, Octet::one());
+                    }
+                }
+            }
+        }
+        if !nonzero {
+            return;
+        }
+
+        // The accumulator now holds the last element of y, and the last column of MT is alpha^h
+        let mut alpha_sum = Octet::one();
+        for h in 1..H {
+            self.record_fma_rows(accumulator, first_hdpc_row + h, Octet::alpha(h));
+            alpha_sum += Octet::alpha(h);
+        }
+        // Convert the accumulator into the symbol of the first HDPC row. Adding the other HDPC
+        // rows gives what it's owed from all but the last column of MT, but also adds
+        // y * alpha^h for each of them. Multiplying by the sum of every alpha^h beforehand
+        // cancels those out, and leaves y * alpha^0 for the last column.
+        self.debug_symbol_mul_ops += 1;
+        self.deferred_D_ops.push(SymbolOps::MulAssign {
+            dest: self.d[accumulator],
+            scalar: alpha_sum,
+        });
+        for h in 1..H {
+            self.record_fma_rows(first_hdpc_row + h, accumulator, Octet::one());
         }
     }
 
@@ -1410,17 +1508,77 @@ mod tests {
     use crate::constraint_matrix::generate_constraint_matrix;
     use crate::matrix::BinaryMatrix;
     use crate::matrix::DenseBinaryMatrix;
+    use crate::octet::Octet;
     use crate::symbol_slab::SymbolSlab;
     use crate::systematic_constants::{
-        MAX_SOURCE_SYMBOLS_PER_BLOCK, extended_source_block_symbols, num_ldpc_symbols,
-        num_lt_symbols,
+        MAX_SOURCE_SYMBOLS_PER_BLOCK, extended_source_block_symbols, num_hdpc_symbols,
+        num_ldpc_symbols, num_lt_symbols,
     };
     use std::vec::Vec;
+
+    // Checks that the intermediate symbols, C, returned by the solver satisfy every row of
+    // A * C = D for the original constraint matrix. See section 5.3.3.4.2
+    #[test]
+    #[allow(non_snake_case)]
+    fn satisfies_constraint_equations() {
+        let symbol_size = 4;
+        let num_symbols = extended_source_block_symbols(10);
+        let S = num_ldpc_symbols(num_symbols) as usize;
+        let H = num_hdpc_symbols(num_symbols) as usize;
+        let indices: Vec<u32> = (0..num_symbols).collect();
+        let (a, hdpc) = generate_constraint_matrix::<DenseBinaryMatrix>(num_symbols, &indices);
+
+        // S + H zero symbols, followed by source symbols with distinct nonzero bytes
+        let mut d = SymbolSlab::with_zeros(a.height(), symbol_size);
+        let mut next_byte = 0;
+        for row in (S + H)..a.height() {
+            for byte in d.get_mut(row) {
+                next_byte += 1;
+                *byte = next_byte;
+            }
+        }
+
+        let (c, _) =
+            IntermediateSymbolDecoder::new(a.clone(), hdpc.clone(), d.clone(), num_symbols)
+                .execute();
+        let c = c.unwrap();
+
+        for row in 0..a.height() {
+            let mut result = vec![Octet::zero(); symbol_size];
+            for col in 0..a.width() {
+                // The HDPC rows are stored separately, and replace rows S..(S + H) of A
+                let coefficient = if (S..(S + H)).contains(&row) {
+                    hdpc.get(row - S, col)
+                } else {
+                    a.get(row, col)
+                };
+                for (value, byte) in result.iter_mut().zip(c.get(col)) {
+                    value.fma(&coefficient, &Octet::new(*byte));
+                }
+            }
+            let result: Vec<u8> = result.iter().map(|x| x.byte()).collect();
+            assert_eq!(result, d.get(row), "row {row}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "symbols of the HDPC rows must be zero")]
+    #[allow(non_snake_case)]
+    fn rejects_nonzero_hdpc_symbols() {
+        let num_symbols = extended_source_block_symbols(10);
+        let S = num_ldpc_symbols(num_symbols) as usize;
+        let indices: Vec<u32> = (0..num_symbols).collect();
+        let (a, hdpc) = generate_constraint_matrix::<DenseBinaryMatrix>(num_symbols, &indices);
+        let mut d = SymbolSlab::with_zeros(a.height(), 4);
+        // The first HDPC symbol
+        d.get_mut(S)[0] = 1;
+        IntermediateSymbolDecoder::new(a, hdpc, d, num_symbols);
+    }
 
     #[test]
     fn operations_per_symbol() {
         for &(elements, expected_mul_ops, expected_add_ops) in
-            [(10, 35.0, 50.0), (100, 16.0, 35.0)].iter()
+            [(10, 20.0, 40.0), (100, 5.0, 26.0)].iter()
         {
             let num_symbols = extended_source_block_symbols(elements);
             let indices: Vec<u32> = (0..num_symbols).collect();
