@@ -1,49 +1,72 @@
 #[cfg(feature = "std")]
-use std::vec::Vec;
+use std::{boxed::Box, vec::Vec};
 
 #[cfg(not(feature = "std"))]
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 
 use crate::octet::Octet;
 use crate::symbol_slab::SymbolSlab;
 #[cfg(feature = "serde_support")]
 use serde::{Deserialize, Serialize};
 
+// An encoding plan stores one of these for every symbol operation, so they are kept to 16 bytes:
+// indices are u32, and the permutation, which occurs once per plan, is boxed.
 #[derive(Clone, Debug, PartialEq, PartialOrd, Eq, Ord, Hash)]
 #[cfg_attr(feature = "serde_support", derive(Serialize, Deserialize))]
-#[allow(clippy::upper_case_acronyms)]
+#[allow(clippy::upper_case_acronyms, clippy::box_collection)]
 pub enum SymbolOps {
     AddAssign {
-        dest: usize,
-        src: usize,
+        #[cfg_attr(feature = "serde_support", serde(with = "index_as_usize"))]
+        dest: u32,
+        #[cfg_attr(feature = "serde_support", serde(with = "index_as_usize"))]
+        src: u32,
     },
     MulAssign {
-        dest: usize,
+        #[cfg_attr(feature = "serde_support", serde(with = "index_as_usize"))]
+        dest: u32,
         scalar: Octet,
     },
     FMA {
-        dest: usize,
-        src: usize,
+        #[cfg_attr(feature = "serde_support", serde(with = "index_as_usize"))]
+        dest: u32,
+        #[cfg_attr(feature = "serde_support", serde(with = "index_as_usize"))]
+        src: u32,
         scalar: Octet,
     },
     Reorder {
-        order: Vec<usize>,
+        order: Box<Vec<usize>>,
     },
+}
+
+// Serialized plans store indices as usize, so that they don't depend on the in-memory size
+#[cfg(feature = "serde_support")]
+mod index_as_usize {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(index: &u32, serializer: S) -> Result<S::Ok, S::Error> {
+        (*index as usize).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+        usize::deserialize(deserializer)?
+            .try_into()
+            .map_err(D::Error::custom)
+    }
 }
 
 pub fn perform_op(op: &SymbolOps, symbols: &mut SymbolSlab) {
     match op {
         SymbolOps::AddAssign { dest, src } => {
-            symbols.add_assign(*dest, *src);
+            symbols.add_assign(*dest as usize, *src as usize);
         }
         SymbolOps::MulAssign { dest, scalar } => {
-            symbols.mulassign_scalar(*dest, scalar);
+            symbols.mulassign_scalar(*dest as usize, scalar);
         }
         SymbolOps::FMA { dest, src, scalar } => {
-            symbols.fma(*dest, *src, scalar);
+            symbols.fma(*dest as usize, *src as usize, scalar);
         }
         SymbolOps::Reorder { order } => {
-            symbols.set_reorder(order.clone());
+            symbols.set_reorder(order.to_vec());
         }
     }
 }
@@ -52,12 +75,17 @@ pub fn perform_op(op: &SymbolOps, symbols: &mut SymbolSlab) {
 #[cfg(test)]
 mod tests {
     use rand::RngExt;
-    use std::vec::Vec;
+    use std::{boxed::Box, vec::Vec};
 
     use crate::octet::Octet;
     use crate::operation_vector::{SymbolOps, perform_op};
     use crate::symbol::Symbol;
     use crate::symbol_slab::SymbolSlab;
+
+    #[test]
+    fn symbol_ops_size() {
+        assert!(size_of::<SymbolOps>() <= 16);
+    }
 
     #[test]
     fn test_add() {
@@ -149,7 +177,7 @@ mod tests {
 
         perform_op(
             &SymbolOps::Reorder {
-                order: vec![9, 7, 5, 3, 1, 8, 0, 6, 2, 4],
+                order: Box::new(vec![9, 7, 5, 3, 1, 8, 0, 6, 2, 4]),
             },
             &mut slab,
         );

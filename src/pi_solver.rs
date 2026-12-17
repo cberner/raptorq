@@ -1,8 +1,8 @@
 #[cfg(feature = "std")]
-use std::{mem, mem::size_of, vec::Vec};
+use std::{boxed::Box, mem, mem::size_of, vec::Vec};
 
 #[cfg(not(feature = "std"))]
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 
 #[cfg(not(feature = "std"))]
 use core::{mem, mem::size_of, u16};
@@ -21,6 +21,11 @@ use crate::systematic_constants::num_hdpc_symbols;
 use crate::systematic_constants::num_intermediate_symbols;
 use crate::systematic_constants::num_ldpc_symbols;
 use crate::systematic_constants::num_pi_symbols;
+
+// Source blocks have at most 56403 symbols, so indices are always far below u32::MAX
+fn symbol_index(index: usize) -> u32 {
+    index.try_into().unwrap()
+}
 
 #[derive(Clone, Debug, PartialEq, PartialOrd, Eq, Ord, Hash)]
 enum RowOp {
@@ -596,13 +601,13 @@ impl<T: BinaryMatrix> IntermediateSymbolDecoder<T> {
         for op in self.deferred_D_ops.iter() {
             match op {
                 SymbolOps::AddAssign { dest, src } => {
-                    self.D.add_assign(*dest, *src);
+                    self.D.add_assign(*dest as usize, *src as usize);
                 }
                 SymbolOps::MulAssign { dest, scalar } => {
-                    self.D.mulassign_scalar(*dest, scalar);
+                    self.D.mulassign_scalar(*dest as usize, scalar);
                 }
                 SymbolOps::FMA { dest, src, scalar } => {
-                    self.D.fma(*dest, *src, scalar);
+                    self.D.fma(*dest as usize, *src as usize, scalar);
                 }
                 SymbolOps::Reorder { order: _order } => {}
             }
@@ -1273,7 +1278,7 @@ impl<T: BinaryMatrix> IntermediateSymbolDecoder<T> {
     fn record_mul_row(&mut self, i: usize, beta: Octet) {
         self.debug_symbol_mul_ops += 1;
         self.deferred_D_ops.push(SymbolOps::MulAssign {
-            dest: self.d[i],
+            dest: symbol_index(self.d[i]),
             scalar: beta,
         });
         assert!(self.A_hdpc_rows.is_none());
@@ -1294,14 +1299,14 @@ impl<T: BinaryMatrix> IntermediateSymbolDecoder<T> {
         self.debug_symbol_add_ops += 1;
         if beta == Octet::one() {
             self.deferred_D_ops.push(SymbolOps::AddAssign {
-                dest: self.d[iprime],
-                src: self.d[i],
+                dest: symbol_index(self.d[iprime]),
+                src: symbol_index(self.d[i]),
             });
         } else {
             self.debug_symbol_mul_ops += 1;
             self.deferred_D_ops.push(SymbolOps::FMA {
-                dest: self.d[iprime],
-                src: self.d[i],
+                dest: symbol_index(self.d[iprime]),
+                src: symbol_index(self.d[i]),
                 scalar: beta,
             });
         }
@@ -1376,7 +1381,7 @@ impl<T: BinaryMatrix> IntermediateSymbolDecoder<T> {
             if nonzero {
                 self.debug_symbol_mul_ops += 1;
                 self.deferred_D_ops.push(SymbolOps::MulAssign {
-                    dest: self.d[accumulator],
+                    dest: symbol_index(self.d[accumulator]),
                     scalar: Octet::alpha(1),
                 });
             }
@@ -1412,7 +1417,7 @@ impl<T: BinaryMatrix> IntermediateSymbolDecoder<T> {
         // cancels those out, and leaves y * alpha^0 for the last column.
         self.debug_symbol_mul_ops += 1;
         self.deferred_D_ops.push(SymbolOps::MulAssign {
-            dest: self.d[accumulator],
+            dest: symbol_index(self.d[accumulator]),
             scalar: alpha_sum,
         });
         for h in 1..H {
@@ -1471,7 +1476,7 @@ impl<T: BinaryMatrix> IntermediateSymbolDecoder<T> {
 
         let mut operation_vector = mem::take(&mut self.deferred_D_ops);
         operation_vector.push(SymbolOps::Reorder {
-            order: reorder.clone(),
+            order: Box::new(reorder.clone()),
         });
         self.D.set_reorder(reorder);
         let symbol_size = self.D.symbol_size();
