@@ -206,16 +206,16 @@ impl ObjectTransmissionInformation {
 
     pub(crate) fn generate_encoding_parameters(
         transfer_length: u64,
-        max_packet_size: u16,
+        max_symbol_size: u16,
         decoder_memory_requirement: u64,
     ) -> ObjectTransmissionInformation {
-        let (alignment, sub_symbol_size) = if max_packet_size >= 8 * 8 {
+        let (alignment, sub_symbol_size) = if max_symbol_size >= 8 * 8 {
             (8, 8)
         } else {
             (1, 1)
         };
-        assert!(max_packet_size >= alignment);
-        let symbol_size = max_packet_size - (max_packet_size % alignment);
+        assert!(max_symbol_size >= alignment);
+        let symbol_size = max_symbol_size - (max_symbol_size % alignment);
 
         let kt = int_div_ceil(transfer_length, symbol_size as u64);
 
@@ -250,13 +250,14 @@ impl ObjectTransmissionInformation {
         }
     }
 
+    /// `max_symbol_size` excludes the 4-byte payload ID added during serialization.
     pub fn with_defaults(
         transfer_length: u64,
-        max_packet_size: u16,
+        max_symbol_size: u16,
     ) -> ObjectTransmissionInformation {
         ObjectTransmissionInformation::generate_encoding_parameters(
             transfer_length,
-            max_packet_size,
+            max_symbol_size,
             10 * 1024 * 1024,
         )
     }

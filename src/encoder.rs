@@ -40,14 +40,15 @@ pub const SPARSE_MATRIX_THRESHOLD: u32 = 250;
 #[cfg_attr(feature = "serde_support", derive(Serialize, Deserialize))]
 pub struct EncoderBuilder {
     decoder_memory_requirement: u64,
-    max_packet_size: u16,
+    #[cfg_attr(feature = "serde_support", serde(rename = "max_packet_size"))]
+    max_symbol_size: u16,
 }
 
 impl EncoderBuilder {
     pub fn new() -> EncoderBuilder {
         EncoderBuilder {
             decoder_memory_requirement: 10 * 1024 * 1024,
-            max_packet_size: 1024,
+            max_symbol_size: 1024,
         }
     }
 
@@ -55,8 +56,15 @@ impl EncoderBuilder {
         self.decoder_memory_requirement = bytes;
     }
 
+    /// Sets the maximum symbol size in bytes. The encoder may round down for
+    /// alignment. Each serialized packet adds a 4-byte payload ID.
+    pub fn set_max_symbol_size(&mut self, bytes: u16) {
+        self.max_symbol_size = bytes;
+    }
+
+    #[deprecated(since = "3.0.0", note = "use set_max_symbol_size instead")]
     pub fn set_max_packet_size(&mut self, bytes: u16) {
-        self.max_packet_size = bytes;
+        self.set_max_symbol_size(bytes);
     }
 
     /// Pass a slice to keep the input or a `Vec<u8>` to let the encoder reuse it.
@@ -64,7 +72,7 @@ impl EncoderBuilder {
         let data = data.into();
         let config = ObjectTransmissionInformation::generate_encoding_parameters(
             data.len() as u64,
-            self.max_packet_size,
+            self.max_symbol_size,
             self.decoder_memory_requirement,
         );
 
@@ -165,15 +173,11 @@ impl Encoder {
     }
 
     /// Pass a slice to keep the input or a `Vec<u8>` to let the encoder reuse it.
-    pub fn with_defaults<'a>(
-        data: impl Into<Cow<'a, [u8]>>,
-        maximum_transmission_unit: u16,
-    ) -> Encoder {
+    /// `max_symbol_size` excludes the 4-byte payload ID added during serialization.
+    pub fn with_defaults<'a>(data: impl Into<Cow<'a, [u8]>>, max_symbol_size: u16) -> Encoder {
         let data = data.into();
-        let config = ObjectTransmissionInformation::with_defaults(
-            data.len() as u64,
-            maximum_transmission_unit,
-        );
+        let config =
+            ObjectTransmissionInformation::with_defaults(data.len() as u64, max_symbol_size);
 
         Self::from_data(data, config)
     }
@@ -701,10 +705,26 @@ mod tests {
         let data = vec![0, 1, 2, 3];
         let encoder = Encoder::with_defaults(&data, 1024);
         let mut builder = EncoderBuilder::new();
-        builder.set_max_packet_size(1024);
+        builder.set_max_symbol_size(1024);
         assert_eq!(builder.build(&data), encoder);
         assert_eq!(builder.build(data.clone()), encoder);
         assert_eq!(Encoder::with_defaults(data, 1024), encoder);
+    }
+
+    #[test]
+    fn max_symbol_size_excludes_payload_id() {
+        let data = vec![0; 2800];
+        let mut builder = EncoderBuilder::new();
+        builder.set_max_symbol_size(1400);
+        let encoder = builder.build(&data);
+        assert_eq!(encoder.get_config().symbol_size(), 1400);
+        let packet = encoder.get_encoded_packets(0).next().unwrap();
+        assert_eq!(packet.serialize().len(), 1404);
+
+        let mut legacy = EncoderBuilder::new();
+        #[allow(deprecated)]
+        legacy.set_max_packet_size(1400);
+        assert_eq!(legacy.build(data), encoder);
     }
 
     #[test]

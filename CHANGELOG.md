@@ -8,6 +8,7 @@
   and `SourceBlockEncoder::repair_packets()` now return iterators instead of vectors
 * Breaking change: `Encoder::get_block_encoders()` now returns a slice instead of a vector reference
 * Breaking change: replace the `python` feature with a separate `raptorq-python` crate
+* Deprecate `EncoderBuilder::set_max_packet_size()` in favor of `set_max_symbol_size()`
 * Reduce memory usage of encoding plans
 * Improve encoding and decoding performance
 
