@@ -1,34 +1,9 @@
 # RaptorQ - Changelog
 
 ## 3.0.0 - Unreleased
-
-## Encoder improvements
-
-This release lets the encoder reuse the input buffer and reduces the memory used by encoding plans
-
-Breaking changes:
-* `Encoder::new()`, `Encoder::with_defaults()`, `EncoderBuilder::build()`,
-  `SourceBlockEncoder::new()` and `SourceBlockEncoder::with_encoding_plan()` take
-  `impl Into<Cow<'a, [u8]>>` instead of `&[u8]`. Slices still work. If the argument relied on
-  coercion to a slice, pass `&data[..]`
-* With the `benchmarking` feature, `IntermediateSymbolDecoder::new()` requires the HDPC
-  rows from `generate_constraint_matrix()` in their original order. It panics if any HDPC
-  symbol is nonzero
-
-Performance improvements:
-* Pass a `Vec<u8>` by value to let the encoder reuse it for a single source block with one
-  sub-block. Padding may require growing the buffer
-* Reduce the size of each operation in an encoding plan from 32 to 16 bytes on 64-bit platforms.
-  The serialized format is unchanged
-* Use the GAMMA recurrence for the HDPC rows to reduce the number of symbol operations by
-  25-33% for large blocks
-* Speed up `SourceBlockEncoder::repair_packets()` by looking up encoding parameters once per
-  call instead of once per packet
-* Align zero-initialized symbol buffers to 64 bytes for SIMD operations
-* Remove a bounds check when adding binary matrix rows
-
-Internal changes:
-* Publish to crates.io and PyPI from GitHub Actions with Trusted Publishing
+* Allow encoders to take ownership of a `Vec<u8>` to avoid copying the input (breaking change)
+* Reduce memory usage of encoding plans
+* Improve encoding and decoding performance
 
 ## 2.0.2 - 2026-11-19
 * Fix build on 32-bit ARM
