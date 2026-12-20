@@ -202,7 +202,7 @@ impl ObjectTransmissionInformation {
     ///
     /// The final range includes zero padding to a whole symbol. When reading
     /// the object, stop at `transfer_length()` and zero-fill any remaining bytes.
-    pub fn source_block_offsets(&self) -> impl ExactSizeIterator<Item = Range<u64>> + '_ {
+    pub fn source_block_offsets(&self) -> impl ExactSizeIterator<Item = Range<u64>> + use<> {
         // RFC 6330, section 4.4.1.2
         let symbol_size = u64::from(self.symbol_size);
         let kt = int_div_ceil(self.transfer_length, symbol_size);
@@ -370,8 +370,7 @@ mod tests {
 
     #[test]
     fn source_block_offsets() {
-        let config = ObjectTransmissionInformation::new(10, 4, 2, 1, 1);
-        let mut offsets = config.source_block_offsets();
+        let mut offsets = ObjectTransmissionInformation::new(10, 4, 2, 1, 1).source_block_offsets();
         assert_eq!(offsets.len(), 2);
         assert_eq!(offsets.next(), Some(0..8));
         assert_eq!(offsets.len(), 1);
