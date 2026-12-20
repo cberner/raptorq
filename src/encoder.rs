@@ -1,4 +1,6 @@
 #[cfg(feature = "std")]
+use std::borrow::Cow;
+#[cfg(feature = "std")]
 use std::collections::{HashMap, VecDeque};
 #[cfg(feature = "std")]
 use std::sync::{Arc, Mutex, OnceLock};
@@ -25,6 +27,8 @@ use crate::systematic_constants::num_lt_symbols;
 use crate::systematic_constants::num_pi_symbols;
 use crate::systematic_constants::{calculate_p1, systematic_index};
 use crate::util::int_div_ceil;
+#[cfg(not(feature = "std"))]
+use alloc::borrow::Cow;
 #[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
 #[cfg(feature = "serde_support")]
@@ -55,14 +59,16 @@ impl EncoderBuilder {
         self.max_packet_size = bytes;
     }
 
-    pub fn build(&self, data: &[u8]) -> Encoder {
+    /// Pass a slice to keep the input or a `Vec<u8>` to let the encoder reuse it.
+    pub fn build<'a>(&self, data: impl Into<Cow<'a, [u8]>>) -> Encoder {
+        let data = data.into();
         let config = ObjectTransmissionInformation::generate_encoding_parameters(
             data.len() as u64,
             self.max_packet_size,
             self.decoder_memory_requirement,
         );
 
-        Encoder::new(data, config)
+        Encoder::from_data(data, config)
     }
 }
 
@@ -109,18 +115,32 @@ pub struct Encoder {
 }
 
 impl Encoder {
-    pub fn new(data: &[u8], config: ObjectTransmissionInformation) -> Encoder {
-        let mut block_encoders = vec![];
+    /// Pass a slice to keep the input or a `Vec<u8>` to transfer ownership.
+    /// With one source block and one sub-block, the vector becomes the source
+    /// symbol buffer. Padding may require growing the allocation.
+    pub fn new<'a>(
+        data: impl Into<Cow<'a, [u8]>>,
+        config: ObjectTransmissionInformation,
+    ) -> Encoder {
+        Self::from_data(data.into(), config)
+    }
+
+    fn from_data(mut data: Cow<'_, [u8]>, config: ObjectTransmissionInformation) -> Encoder {
+        let offsets = calculate_block_offsets(&data, &config);
+        let single_block = offsets.len() == 1;
+        let mut block_encoders = Vec::with_capacity(offsets.len());
         let mut cached_plan: Option<SourceBlockEncodingPlan> = None;
-        for (i, (start, end)) in calculate_block_offsets(data, &config).drain(..).enumerate() {
-            // Zero pad if necessary
-            let mut padded;
-            let block: &[u8] = if end > data.len() {
-                padded = Vec::from(&data[start..]);
-                padded.extend(vec![0; end - data.len()]);
-                &padded
+        for (i, (start, end)) in offsets.into_iter().enumerate() {
+            let block = if single_block && let Cow::Owned(bytes) = &mut data {
+                bytes.resize(end, 0);
+                Cow::Owned(core::mem::take(bytes))
+            } else if end > data.len() {
+                let mut padded = Vec::with_capacity(end - start);
+                padded.extend_from_slice(&data[start..]);
+                padded.resize(end - start, 0);
+                Cow::Owned(padded)
             } else {
-                &data[start..end]
+                Cow::Borrowed(&data[start..end])
             };
 
             let symbol_count = block.len() / config.symbol_size() as usize;
@@ -144,13 +164,18 @@ impl Encoder {
         }
     }
 
-    pub fn with_defaults(data: &[u8], maximum_transmission_unit: u16) -> Encoder {
+    /// Pass a slice to keep the input or a `Vec<u8>` to let the encoder reuse it.
+    pub fn with_defaults<'a>(
+        data: impl Into<Cow<'a, [u8]>>,
+        maximum_transmission_unit: u16,
+    ) -> Encoder {
+        let data = data.into();
         let config = ObjectTransmissionInformation::with_defaults(
             data.len() as u64,
             maximum_transmission_unit,
         );
 
-        Encoder::new(data, config)
+        Self::from_data(data, config)
     }
 
     pub fn get_config(&self) -> ObjectTransmissionInformation {
@@ -249,7 +274,7 @@ pub struct SourceBlockEncoder {
 }
 
 impl SourceBlockEncoder {
-    fn create_symbols(config: &ObjectTransmissionInformation, data: &[u8]) -> SymbolSlab {
+    fn create_symbols(config: &ObjectTransmissionInformation, data: Cow<'_, [u8]>) -> SymbolSlab {
         let symbol_size = config.symbol_size() as usize;
         assert_eq!(data.len() % symbol_size, 0);
         let symbol_count = data.len() / symbol_size;
@@ -280,16 +305,17 @@ impl SourceBlockEncoder {
             assert_eq!(offset, data.len());
             SymbolSlab::from_bytes(symbols, symbol_size)
         } else {
-            SymbolSlab::from_bytes(data.to_vec(), symbol_size)
+            SymbolSlab::from_bytes(data.into_owned(), symbol_size)
         }
     }
 
-    pub fn new(
+    /// An owned `Vec<u8>` can be reused when the block has a single sub-block.
+    pub fn new<'a>(
         source_block_id: u8,
         config: &ObjectTransmissionInformation,
-        data: &[u8],
+        data: impl Into<Cow<'a, [u8]>>,
     ) -> SourceBlockEncoder {
-        let source_symbols = SourceBlockEncoder::create_symbols(config, data);
+        let source_symbols = SourceBlockEncoder::create_symbols(config, data.into());
 
         #[cfg(feature = "std")]
         {
@@ -326,13 +352,14 @@ impl SourceBlockEncoder {
         }
     }
 
-    pub fn with_encoding_plan(
+    /// An owned `Vec<u8>` can be reused when the block has a single sub-block.
+    pub fn with_encoding_plan<'a>(
         source_block_id: u8,
         config: &ObjectTransmissionInformation,
-        data: &[u8],
+        data: impl Into<Cow<'a, [u8]>>,
         plan: &SourceBlockEncodingPlan,
     ) -> SourceBlockEncoder {
-        let source_symbols = SourceBlockEncoder::create_symbols(config, data);
+        let source_symbols = SourceBlockEncoder::create_symbols(config, data.into());
         // TODO: this could be more lenient and support anything with the same extended symbol count
         assert_eq!(source_symbols.len(), plan.source_symbol_count as usize);
 
@@ -648,6 +675,59 @@ mod tests {
         let mut builder = EncoderBuilder::new();
         builder.set_max_packet_size(1024);
         assert_eq!(builder.build(&data), encoder);
+        assert_eq!(builder.build(data.clone()), encoder);
+        assert_eq!(Encoder::with_defaults(data, 1024), encoder);
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn owned_input_reuses_allocation_with_and_without_padding() {
+        for len in [63, 64] {
+            let mut data = Vec::with_capacity(64);
+            data.extend(0..len);
+            let ptr = data.as_ptr();
+            let config = ObjectTransmissionInformation::new(len.into(), 8, 1, 1, 1);
+            let borrowed = Encoder::new(data.as_slice(), config);
+            let owned = Encoder::new(data, config);
+            let symbols = owned.blocks[0].source_symbols.as_bytes();
+            assert_eq!(symbols.as_ptr(), ptr);
+            assert_eq!(&symbols[len as usize..], &vec![0; 64 - len as usize]);
+            assert_eq!(
+                owned.get_encoded_packets(3),
+                borrowed.get_encoded_packets(3)
+            );
+        }
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn owned_input_matches_borrowed_across_block_layouts() {
+        for (blocks, sub_blocks) in [(1, 2), (3, 1), (3, 2)] {
+            let data: Vec<u8> = (0..125).collect();
+            let config = ObjectTransmissionInformation::new(125, 8, blocks, sub_blocks, 1);
+            let borrowed = Encoder::new(&data, config);
+            let owned = Encoder::new(data, config);
+            assert_eq!(
+                owned.get_encoded_packets(3),
+                borrowed.get_encoded_packets(3)
+            );
+        }
+    }
+
+    #[test]
+    fn block_encoders_reuse_owned_input() {
+        let config = ObjectTransmissionInformation::new(64, 8, 1, 1, 1);
+        let plan = SourceBlockEncodingPlan::generate(8);
+        let data: Vec<u8> = (0..64).collect();
+        let ptr = data.as_ptr();
+        let encoder = SourceBlockEncoder::new(0, &config, data);
+        assert_eq!(encoder.source_symbols.as_bytes().as_ptr(), ptr);
+
+        let data: Vec<u8> = (0..64).collect();
+        let ptr = data.as_ptr();
+        let planned = SourceBlockEncoder::with_encoding_plan(0, &config, data, &plan);
+        assert_eq!(planned.source_symbols.as_bytes().as_ptr(), ptr);
+        assert_eq!(encoder, planned);
     }
 
     #[cfg(not(feature = "python"))]
