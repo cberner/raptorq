@@ -71,7 +71,6 @@ fuzz_target!(|config: FuzzConfig| {
     // Perform the encoding, and serialize to Vec<u8> for transmission
     let mut packets: Vec<Vec<u8>> = encoder
         .get_encoded_packets((expected_symbols as u32) + 20)
-        .iter()
         .map(|packet| packet.serialize())
         .collect();
 

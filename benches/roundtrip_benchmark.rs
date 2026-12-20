@@ -25,7 +25,7 @@ fn bench_encode(c: &mut Criterion) {
             |b, _| {
                 b.iter(|| {
                     let encoder = SourceBlockEncoder::new(1, &config, &data);
-                    encoder.repair_packets(0, 1)
+                    encoder.repair_packets(0, 1).next().unwrap()
                 });
             },
         );
@@ -37,7 +37,7 @@ fn bench_encode(c: &mut Criterion) {
             |b, _| {
                 b.iter(|| {
                     let encoder = SourceBlockEncoder::with_encoding_plan(1, &config, &data, &plan);
-                    encoder.repair_packets(0, 1)
+                    encoder.repair_packets(0, 1).next().unwrap()
                 });
             },
         );
@@ -59,7 +59,7 @@ fn bench_decode(c: &mut Criterion) {
         let encoder = SourceBlockEncoder::new(1, &config, &data);
         // Generate enough repair packets for all iterations
         let repair_count = symbol_count + 4;
-        let packets = encoder.repair_packets(0, repair_count * 100);
+        let packets: Vec<_> = encoder.repair_packets(0, repair_count * 100).collect();
 
         group.throughput(Throughput::Bytes(elements as u64));
         group.bench_with_input(
