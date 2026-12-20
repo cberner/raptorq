@@ -10,7 +10,7 @@ release: pre
     cargo build --release
 
 test: pre
-    cargo build --features benchmarking,python,serde_support
+    cargo build --workspace --all-features
     cargo test --features benchmarking
 
 test_extended: pre
@@ -26,13 +26,13 @@ fuzz:
     cargo fuzz run --sanitizer=none --release fuzz_raptorq
 
 build_py: pre
-    maturin build
+    maturin build --manifest-path crates/raptorq-python/Cargo.toml
 
 release_py: pre
-    maturin build --release
+    maturin build --release --manifest-path crates/raptorq-python/Cargo.toml
 
 install_py: pre
-    maturin develop
+    maturin develop --manifest-path crates/raptorq-python/Cargo.toml
 
 test_py: install_py
-    python3 -m unittest discover
+    python3 -m unittest discover -s crates/raptorq-python

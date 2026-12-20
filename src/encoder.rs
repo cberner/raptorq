@@ -536,9 +536,7 @@ mod tests {
     use crate::systematic_constants::{
         MAX_SOURCE_SYMBOLS_PER_BLOCK, calculate_p1, num_ldpc_symbols, systematic_index,
     };
-    #[cfg(not(feature = "python"))]
     use crate::{Encoder, EncoderBuilder, EncodingPacket, ObjectTransmissionInformation};
-    #[cfg(not(feature = "python"))]
     use std::collections::HashSet;
 
     const SYMBOL_SIZE: usize = 4;
@@ -687,7 +685,6 @@ mod tests {
         assert_eq!(repairs.len(), 1);
     }
 
-    #[cfg(not(feature = "python"))]
     #[test]
     fn packets_follow_block_then_symbol_order() {
         let config = ObjectTransmissionInformation::new(20, 4, 2, 1, 1);
@@ -699,7 +696,6 @@ mod tests {
         assert!(ids.eq(expected.map(|(block, id)| PayloadId::new(block, id))));
     }
 
-    #[cfg(not(feature = "python"))]
     #[test]
     fn test_builder() {
         let data = vec![0, 1, 2, 3];
@@ -711,7 +707,6 @@ mod tests {
         assert_eq!(Encoder::with_defaults(data, 1024), encoder);
     }
 
-    #[cfg(not(feature = "python"))]
     #[test]
     fn owned_input_reuses_allocation_with_and_without_padding() {
         for len in [63, 64] {
@@ -732,7 +727,6 @@ mod tests {
         }
     }
 
-    #[cfg(not(feature = "python"))]
     #[test]
     fn owned_input_matches_borrowed_across_block_layouts() {
         for (blocks, sub_blocks) in [(1, 2), (3, 1), (3, 2)] {
@@ -764,7 +758,6 @@ mod tests {
         assert_eq!(encoder, planned);
     }
 
-    #[cfg(not(feature = "python"))]
     #[test]
     fn padding_constraint_exact() {
         let packet_size: u16 = 1024;
@@ -773,7 +766,6 @@ mod tests {
         padding_constraint(packet_size, padding_size, data_size);
     }
 
-    #[cfg(not(feature = "python"))]
     #[test]
     fn padding_constraint_42_bytes() {
         let packet_size: u16 = 1024;
@@ -782,7 +774,6 @@ mod tests {
         padding_constraint(packet_size, padding_size, data_size);
     }
 
-    #[cfg(not(feature = "python"))]
     fn padding_constraint(packet_size: u16, padding_size: usize, data_size: usize) {
         let data = gen_test_data(data_size);
         let encoder = Encoder::with_defaults(&data, packet_size);
@@ -803,7 +794,6 @@ mod tests {
         assert_eq!(data[..], padded_data[..data_size]);
     }
 
-    #[cfg(not(feature = "python"))]
     #[test]
     fn unique_blocks() {
         let data = gen_test_data(120);

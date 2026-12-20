@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Usage: check_py_dist.sh DIR
 #
-# Fails unless DIR holds exactly the 5 wheels and the sdist for the version in Cargo.toml,
-# and none of them are corrupt. Run from the repository root.
+# Check the five wheels and sdist against crates/raptorq-python/Cargo.toml.
+# Run from the repository root.
 set -euo pipefail
 shopt -s nullglob
 
 dir="$1"
-version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/raptorq-python/Cargo.toml | head -n 1)
 expected=(
     "raptorq-$version-*manylinux_2_17_x86_64*.whl"
     "raptorq-$version-*manylinux_2_17_aarch64*.whl"

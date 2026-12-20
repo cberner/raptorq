@@ -45,8 +45,6 @@ mod octets;
 mod octets_gfni;
 mod operation_vector;
 mod pi_solver;
-#[cfg(feature = "python")]
-mod python;
 mod rng;
 mod sparse_matrix;
 mod sparse_vec;
@@ -59,21 +57,13 @@ pub use crate::base::EncodingPacket;
 pub use crate::base::ObjectTransmissionInformation;
 pub use crate::base::PayloadId;
 pub use crate::base::partition;
-#[cfg(not(feature = "python"))]
 pub use crate::decoder::Decoder;
 pub use crate::decoder::SourceBlockDecoder;
-#[cfg(not(feature = "python"))]
 pub use crate::encoder::Encoder;
 pub use crate::encoder::EncoderBuilder;
 pub use crate::encoder::SourceBlockEncoder;
 pub use crate::encoder::SourceBlockEncodingPlan;
 pub use crate::encoder::calculate_block_offsets;
-#[cfg(feature = "python")]
-pub use crate::python::Decoder;
-#[cfg(feature = "python")]
-pub use crate::python::Encoder;
-#[cfg(feature = "python")]
-pub use crate::python::raptorq;
 pub use crate::systematic_constants::extended_source_block_symbols;
 
 #[cfg(feature = "benchmarking")]

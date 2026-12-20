@@ -2,7 +2,7 @@
 name = "raptorq"
 requires-python = ">=3.8"
 dynamic = ["version"]
-classifier = ["Development Status :: 4 - Beta",
+classifiers = ["Development Status :: 4 - Beta",
     "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
@@ -15,4 +15,3 @@ build-backend = "maturin"
 
 [tool.maturin]
 compatibility = "manylinux2014"
-features = ["python"]
