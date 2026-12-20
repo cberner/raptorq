@@ -7,6 +7,8 @@ use core::cmp::min;
 #[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
 
+use core::ops::Range;
+
 use crate::rng::rand;
 use crate::systematic_constants::{
     MAX_SOURCE_SYMBOLS_PER_BLOCK, SYSTEMATIC_INDICES_AND_PARAMETERS,
@@ -196,6 +198,24 @@ impl ObjectTransmissionInformation {
         self.num_source_blocks
     }
 
+    /// Returns the byte ranges of the source blocks in source block order.
+    ///
+    /// The final range includes zero padding to a whole symbol. When reading
+    /// the object, stop at `transfer_length()` and zero-fill any remaining bytes.
+    pub fn source_block_offsets(&self) -> impl ExactSizeIterator<Item = Range<u64>> + '_ {
+        // RFC 6330, section 4.4.1.2
+        let symbol_size = u64::from(self.symbol_size);
+        let kt = int_div_ceil(self.transfer_length, symbol_size);
+        let (kl, ks, zl, zs) = partition(kt, self.num_source_blocks);
+        let mut end = 0;
+        (0..zl + zs).map(move |i| {
+            let start = end;
+            let symbols = if i < zl { kl } else { ks };
+            end += u64::from(symbols) * symbol_size;
+            start..end
+        })
+    }
+
     pub fn sub_blocks(&self) -> u16 {
         self.num_sub_blocks
     }
@@ -341,7 +361,25 @@ mod tests {
 
     #[test]
     fn max_transfer_size() {
-        ObjectTransmissionInformation::new(942574504275, 65535, 255, 1, 1);
+        let config = ObjectTransmissionInformation::new(942574504275, 65535, 255, 1, 1);
+        assert_eq!(
+            config.source_block_offsets().last().unwrap().end,
+            942574504275
+        );
+    }
+
+    #[test]
+    fn source_block_offsets() {
+        let config = ObjectTransmissionInformation::new(10, 4, 2, 1, 1);
+        let mut offsets = config.source_block_offsets();
+        assert_eq!(offsets.len(), 2);
+        assert_eq!(offsets.next(), Some(0..8));
+        assert_eq!(offsets.len(), 1);
+        assert_eq!(offsets.next(), Some(8..12));
+        assert_eq!(offsets.next(), None);
+
+        let aligned = ObjectTransmissionInformation::new(16, 4, 2, 1, 1);
+        assert!(aligned.source_block_offsets().eq([0..8, 8..16]));
     }
 
     #[test]

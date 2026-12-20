@@ -26,7 +26,6 @@ use crate::systematic_constants::num_ldpc_symbols;
 use crate::systematic_constants::num_lt_symbols;
 use crate::systematic_constants::num_pi_symbols;
 use crate::systematic_constants::{calculate_p1, systematic_index};
-use crate::util::int_div_ceil;
 #[cfg(not(feature = "std"))]
 use alloc::borrow::Cow;
 #[cfg(not(feature = "std"))]
@@ -80,39 +79,24 @@ impl EncoderBuilder {
     }
 }
 
-// Calculate the splits [start, end) of an object for encoding as blocks.
-// If a block extends past the end of the object, it must be zero padded
+/// Returns padded source block offsets. The data argument is unused.
+#[deprecated(since = "3.0.0", note = "use config.source_block_offsets() instead")]
 pub fn calculate_block_offsets(
-    data: &[u8],
+    _data: &[u8],
     config: &ObjectTransmissionInformation,
 ) -> Vec<(usize, usize)> {
-    let kt = int_div_ceil(config.transfer_length(), config.symbol_size() as u64);
+    block_indices(config).collect()
+}
 
-    let (kl, ks, zl, zs) = partition(kt, config.source_blocks());
-
-    let mut data_index = 0;
-    let mut blocks = vec![];
-    if zl > 0 {
-        for _ in 0..zl {
-            let offset = kl as usize * config.symbol_size() as usize;
-            blocks.push((data_index, (data_index + offset)));
-            data_index += offset;
-        }
-    }
-
-    if zs > 0 {
-        for _ in zl..(zl + zs) {
-            let offset = ks as usize * config.symbol_size() as usize;
-            if data_index + offset > data.len() {
-                // Should only be possible when Kt * T > F. See third to last paragraph in section 4.4.1.2
-                assert!(kt as usize * config.symbol_size() as usize > data.len());
-            }
-            blocks.push((data_index, (data_index + offset)));
-            data_index += offset;
-        }
-    }
-
-    blocks
+fn block_indices(
+    config: &ObjectTransmissionInformation,
+) -> impl ExactSizeIterator<Item = (usize, usize)> + '_ {
+    config.source_block_offsets().map(|range| {
+        (
+            usize::try_from(range.start).expect("block start exceeds usize"),
+            usize::try_from(range.end).expect("block end exceeds usize"),
+        )
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,6 +110,10 @@ impl Encoder {
     /// Pass a slice to keep the input or a `Vec<u8>` to transfer ownership.
     /// With one source block and one sub-block, the vector becomes the source
     /// symbol buffer. Padding may require growing the allocation.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the input length differs from `config.transfer_length()`.
     pub fn new<'a>(
         data: impl Into<Cow<'a, [u8]>>,
         config: ObjectTransmissionInformation,
@@ -134,11 +122,16 @@ impl Encoder {
     }
 
     fn from_data(mut data: Cow<'_, [u8]>, config: ObjectTransmissionInformation) -> Encoder {
-        let offsets = calculate_block_offsets(&data, &config);
+        assert_eq!(
+            data.len() as u64,
+            config.transfer_length(),
+            "input length must match transfer length"
+        );
+        let offsets = block_indices(&config);
         let single_block = offsets.len() == 1;
         let mut block_encoders = Vec::with_capacity(offsets.len());
         let mut cached_plan: Option<SourceBlockEncodingPlan> = None;
-        for (i, (start, end)) in offsets.into_iter().enumerate() {
+        for (i, (start, end)) in offsets.enumerate() {
             let block = if single_block && let Cow::Owned(bytes) = &mut data {
                 bytes.resize(end, 0);
                 Cow::Owned(core::mem::take(bytes))
@@ -776,6 +769,30 @@ mod tests {
         let planned = SourceBlockEncoder::with_encoding_plan(0, &config, data, &plan);
         assert_eq!(planned.source_symbols.as_bytes().as_ptr(), ptr);
         assert_eq!(encoder, planned);
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn legacy_block_offsets_include_padding() {
+        let config = ObjectTransmissionInformation::new(10, 4, 2, 1, 1);
+        assert_eq!(
+            calculate_block_offsets(&[0; 10], &config),
+            [(0, 8), (8, 12)]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "input length must match transfer length")]
+    fn reject_short_input() {
+        let config = ObjectTransmissionInformation::new(10, 4, 2, 1, 1);
+        Encoder::new(&[0; 9], config);
+    }
+
+    #[test]
+    #[should_panic(expected = "input length must match transfer length")]
+    fn reject_prepadded_input() {
+        let config = ObjectTransmissionInformation::new(10, 4, 1, 1, 1);
+        Encoder::new(vec![0; 12], config);
     }
 
     #[test]
