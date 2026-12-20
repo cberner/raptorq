@@ -4,6 +4,8 @@
 * Breaking change: `Encoder::new()`, `Encoder::with_defaults()`, `EncoderBuilder::build()`,
   `SourceBlockEncoder::new()` and `SourceBlockEncoder::with_encoding_plan()` now take
   `impl Into<Cow<'a, [u8]>>` to reuse owned buffers
+* Breaking change: `Encoder::get_encoded_packets()`, `SourceBlockEncoder::source_packets()`
+  and `SourceBlockEncoder::repair_packets()` now return iterators instead of vectors
 * Reduce memory usage of encoding plans
 * Improve encoding and decoding performance
 

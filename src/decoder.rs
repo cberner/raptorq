@@ -527,7 +527,7 @@ mod codec_tests {
 
         let encoder = Encoder::with_defaults(&data, mtu);
 
-        let mut packets = encoder.get_encoded_packets(15);
+        let mut packets: Vec<_> = encoder.get_encoded_packets(15).collect();
         packets.shuffle(&mut rand::rng());
         // Erase 10 packets at random
         let length = packets.len();
@@ -572,7 +572,7 @@ mod codec_tests {
         assert_eq!(result.unwrap(), data);
 
         // Test repair
-        let mut packets = encoder.get_encoded_packets(15);
+        let mut packets: Vec<_> = encoder.get_encoded_packets(15).collect();
         packets.shuffle(&mut rand::rng());
         // Erase 10 packets at random
         let length = packets.len();
@@ -690,7 +690,9 @@ mod codec_tests {
         let config = ObjectTransmissionInformation::new(0, symbol_size, 0, 1, 1);
         let encoder = SourceBlockEncoder::new(1, &config, &data);
         let elements_and_overhead = (symbol_count as f64 * (1.0 + overhead)) as u32;
-        let mut packets = encoder.repair_packets(0, iterations as u32 * elements_and_overhead);
+        let mut packets: Vec<_> = encoder
+            .repair_packets(0, iterations as u32 * elements_and_overhead)
+            .collect();
         for _ in 0..iterations {
             let mut decoder = SourceBlockDecoder::new(1, &config, elements as u64);
             let start = packets.len() - elements_and_overhead as usize;
@@ -745,7 +747,6 @@ mod codec_tests {
         // This test can theoretically fail with ~1/256^5 probability
         for (parsed_packets, packet) in encoder
             .repair_packets(0, (elements / symbol_size + 4) as u32)
-            .into_iter()
             .enumerate()
         {
             if parsed_packets < elements / symbol_size && result.is_some() {
@@ -774,8 +775,7 @@ mod codec_tests {
             let encoder = SourceBlockEncoder::new(1, &config, &data);
 
             // Drop one source packet so we cannot return via the all-source fast path.
-            let mut source_packets = encoder.source_packets();
-            source_packets.remove(0);
+            let source_packets = encoder.source_packets().skip(1);
 
             // Ensure we cross the no-HDPC trigger: S + encoded >= L.
             let k = symbol_count as u32;
@@ -787,7 +787,7 @@ mod codec_tests {
             assert!(num_ldpc_symbols(k) + received_encoded >= num_intermediate_symbols(k));
 
             let mut decoder = SourceBlockDecoder::new(1, &config, elements as u64);
-            let all_packets = source_packets.into_iter().chain(repair_packets);
+            let all_packets = source_packets.chain(repair_packets);
             let result = decoder.decode(all_packets);
 
             assert!(

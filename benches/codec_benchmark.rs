@@ -76,7 +76,7 @@ fn criterion_benchmark(c: &mut Criterion) {
         b.iter(|| {
             let config = ObjectTransmissionInformation::new(0, symbol_size, 0, 1, 1);
             let encoder = SourceBlockEncoder::new(1, &config, &encode_data);
-            return encoder.source_packets();
+            return encoder.source_packets().collect::<Vec<_>>();
         })
     });
     group.finish();

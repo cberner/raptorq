@@ -21,7 +21,6 @@ fn main() {
     // Perform the encoding, and serialize to Vec<u8> for transmission
     let mut packets: Vec<Vec<u8>> = encoder
         .get_encoded_packets(15)
-        .iter()
         .map(|packet| packet.serialize())
         .collect();
 

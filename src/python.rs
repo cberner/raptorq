@@ -35,7 +35,6 @@ impl Encoder {
         let packets: Vec<Vec<u8>> = py.detach(|| {
             self.encoder
                 .get_encoded_packets(repair_packets_per_block)
-                .into_iter()
                 .map(|packet| packet.serialize())
                 .collect()
         });

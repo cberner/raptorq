@@ -182,13 +182,17 @@ impl Encoder {
         self.config
     }
 
-    pub fn get_encoded_packets(&self, repair_packets_per_block: u32) -> Vec<EncodingPacket> {
-        let mut packets = vec![];
-        for encoder in self.blocks.iter() {
-            packets.extend(encoder.source_packets());
-            packets.extend(encoder.repair_packets(0, repair_packets_per_block));
-        }
-        packets
+    /// Yields each block's source packets followed by its repair packets.
+    /// Packets are generated on demand. Use `.collect::<Vec<_>>()` to keep them all.
+    pub fn get_encoded_packets(
+        &self,
+        repair_packets_per_block: u32,
+    ) -> impl Iterator<Item = EncodingPacket> + '_ {
+        self.blocks.iter().flat_map(move |block| {
+            block
+                .source_packets()
+                .chain(block.repair_packets(0, repair_packets_per_block))
+        })
     }
 
     pub fn get_block_encoders(&self) -> &Vec<SourceBlockEncoder> {
@@ -376,28 +380,31 @@ impl SourceBlockEncoder {
         }
     }
 
-    pub fn source_packets(&self) -> Vec<EncodingPacket> {
-        (0..self.source_symbols.len())
-            .map(|i| {
-                EncodingPacket::new(
-                    PayloadId::new(self.source_block_id, i as u32),
-                    self.source_symbols.get(i).to_vec(),
-                )
-            })
-            .collect()
+    /// Copies each source symbol into a packet on demand, in symbol ID order.
+    pub fn source_packets(&self) -> impl ExactSizeIterator<Item = EncodingPacket> + '_ {
+        (0..self.source_symbols.len()).map(move |i| {
+            EncodingPacket::new(
+                PayloadId::new(self.source_block_id, i as u32),
+                self.source_symbols.get(i).to_vec(),
+            )
+        })
     }
 
     // See section 5.3.4
-    pub fn repair_packets(&self, start_repair_symbol_id: u32, packets: u32) -> Vec<EncodingPacket> {
+    /// Generates `packets` repair packets on demand, starting at `start_repair_symbol_id`.
+    pub fn repair_packets(
+        &self,
+        start_repair_symbol_id: u32,
+        packets: u32,
+    ) -> impl ExactSizeIterator<Item = EncodingPacket> + '_ {
         let start_encoding_symbol_id = start_repair_symbol_id
             + extended_source_block_symbols(self.source_symbols.len() as u32);
-        let mut result = Vec::with_capacity(packets as usize);
         let lt_symbols = num_lt_symbols(self.source_symbols.len() as u32);
         let pi_symbols = num_pi_symbols(self.source_symbols.len() as u32);
         let sys_index = systematic_index(self.source_symbols.len() as u32);
         let p1 = calculate_p1(self.source_symbols.len() as u32);
         let symbol_size = self.intermediate_symbols.symbol_size();
-        for i in 0..packets {
+        (0..packets).map(move |i| {
             let tuple = intermediate_tuple(start_encoding_symbol_id + i, lt_symbols, sys_index, p1);
             let mut data = vec![0u8; symbol_size];
             enc_into(
@@ -408,15 +415,14 @@ impl SourceBlockEncoder {
                 &self.intermediate_symbols,
                 tuple,
             );
-            result.push(EncodingPacket::new(
+            EncodingPacket::new(
                 PayloadId::new(
                     self.source_block_id,
                     self.source_symbols.len() as u32 + start_repair_symbol_id + i,
                 ),
                 data,
-            ));
-        }
-        result
+            )
+        })
     }
 }
 
@@ -650,7 +656,7 @@ mod tests {
             &data,
         );
         assert_eq!(
-            encoder.source_packets(),
+            encoder.source_packets().collect::<Vec<_>>(),
             [[0, 1], [2, 3], [4, 5]]
                 .into_iter()
                 .enumerate()
@@ -660,11 +666,37 @@ mod tests {
         assert_eq!(
             encoder
                 .repair_packets(2, 4)
-                .into_iter()
                 .map(|p| p.payload_id.encoding_symbol_id())
                 .collect::<Vec<_>>(),
             &[5, 6, 7, 8]
         );
+    }
+
+    #[test]
+    fn repair_packets_only_generate_requested_items() {
+        let config = ObjectTransmissionInformation::new(16, 8, 1, 1, 1);
+        let block = SourceBlockEncoder::new(0, &config, &[0; 16]);
+        // Only the first packet fits in the 24-bit encoding symbol ID field.
+        let last_id = (1 << 24) - 1;
+        let mut repairs = block.repair_packets(last_id - block.source_packets().len() as u32, 2);
+        assert_eq!(repairs.len(), 2);
+        assert_eq!(
+            repairs.next().unwrap().payload_id().encoding_symbol_id(),
+            last_id
+        );
+        assert_eq!(repairs.len(), 1);
+    }
+
+    #[cfg(not(feature = "python"))]
+    #[test]
+    fn packets_follow_block_then_symbol_order() {
+        let config = ObjectTransmissionInformation::new(20, 4, 2, 1, 1);
+        let encoder = Encoder::new(&[0; 20], config);
+        let ids = encoder
+            .get_encoded_packets(1)
+            .map(|packet| packet.payload_id);
+        let expected = [(0, 0), (0, 1), (0, 2), (0, 3), (1, 0), (1, 1), (1, 2)];
+        assert!(ids.eq(expected.map(|(block, id)| PayloadId::new(block, id))));
     }
 
     #[cfg(not(feature = "python"))]
@@ -692,9 +724,10 @@ mod tests {
             let symbols = owned.blocks[0].source_symbols.as_bytes();
             assert_eq!(symbols.as_ptr(), ptr);
             assert_eq!(&symbols[len as usize..], &vec![0; 64 - len as usize]);
-            assert_eq!(
-                owned.get_encoded_packets(3),
-                borrowed.get_encoded_packets(3)
+            assert!(
+                owned
+                    .get_encoded_packets(3)
+                    .eq(borrowed.get_encoded_packets(3))
             );
         }
     }
@@ -707,9 +740,10 @@ mod tests {
             let config = ObjectTransmissionInformation::new(125, 8, blocks, sub_blocks, 1);
             let borrowed = Encoder::new(&data, config);
             let owned = Encoder::new(data, config);
-            assert_eq!(
-                owned.get_encoded_packets(3),
-                borrowed.get_encoded_packets(3)
+            assert!(
+                owned
+                    .get_encoded_packets(3)
+                    .eq(borrowed.get_encoded_packets(3))
             );
         }
     }

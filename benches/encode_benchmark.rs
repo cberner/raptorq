@@ -35,8 +35,8 @@ fn benchmark(symbol_size: u16, pre_plan: bool) -> u64 {
             } else {
                 SourceBlockEncoder::new(1, &config, &data)
             };
-            let packets = encoder.repair_packets(0, 1);
-            black_box_value += packets[0].data()[0] as u64;
+            let packet = encoder.repair_packets(0, 1).next().unwrap();
+            black_box_value += packet.data()[0] as u64;
         }
         let elapsed = now.elapsed();
         let elapsed = elapsed.as_secs() as f64 + elapsed.subsec_millis() as f64 * 0.001;
