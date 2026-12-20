@@ -195,7 +195,7 @@ impl Encoder {
         })
     }
 
-    pub fn get_block_encoders(&self) -> &Vec<SourceBlockEncoder> {
+    pub fn get_block_encoders(&self) -> &[SourceBlockEncoder] {
         &self.blocks
     }
 }
