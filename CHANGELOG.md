@@ -6,6 +6,7 @@
   `impl Into<Cow<'a, [u8]>>` to reuse owned buffers
 * Breaking change: `Encoder::get_encoded_packets()`, `SourceBlockEncoder::source_packets()`
   and `SourceBlockEncoder::repair_packets()` now return iterators instead of vectors
+* Breaking change: `Encoder::get_block_encoders()` now returns a slice instead of a vector reference
 * Breaking change: replace the `python` feature with a separate `raptorq-python` crate
 * Reduce memory usage of encoding plans
 * Improve encoding and decoding performance
