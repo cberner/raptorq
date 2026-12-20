@@ -10,7 +10,7 @@ fn main() {
         *byte = rand::rng().random();
     }
 
-    // Create the Encoder, with an MTU of 1400 (common for Ethernet)
+    // A 1400-byte symbol plus the 4-byte payload ID gives a 1404-byte packet.
     let encoder = Encoder::with_defaults(&data, 1400);
 
     // Perform the encoding, and serialize to Vec<u8> for transmission

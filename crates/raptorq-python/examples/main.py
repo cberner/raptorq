@@ -7,7 +7,7 @@ def main():
     # Generate some random data to send
     data = os.urandom(10000)
 
-    # Create the Encoder, with an MTU of 1400 (common for Ethernet)
+    # A 1400-byte symbol plus the 4-byte payload ID gives a 1404-byte packet.
     encoder = Encoder.with_defaults(data, 1400)
 
     # Perform the encoding, and serialize to bytes for transmission

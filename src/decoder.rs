@@ -512,10 +512,10 @@ mod codec_tests {
             *element = rand::rng().random();
         }
 
-        // MTU is set to not be too small, otherwise this test may take a very long time
-        let mtu = rand::rng().random_range(((elements / 100) as u16)..10_000);
+        // Keep the symbol size large enough for the test to finish quickly.
+        let max_symbol_size = rand::rng().random_range(((elements / 100) as u16)..10_000);
 
-        let encoder = Encoder::with_defaults(&data, mtu);
+        let encoder = Encoder::with_defaults(&data, max_symbol_size);
 
         let mut packets: Vec<_> = encoder.get_encoded_packets(15).collect();
         packets.shuffle(&mut rand::rng());
@@ -547,7 +547,7 @@ mod codec_tests {
 
         let mut builder = EncoderBuilder::new();
         builder.set_decoder_memory_requirement(5000);
-        builder.set_max_packet_size(500);
+        builder.set_max_symbol_size(500);
         let encoder = builder.build(&data);
         assert!(encoder.get_config().sub_blocks() > 2);
 
