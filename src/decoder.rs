@@ -43,31 +43,16 @@ pub struct Decoder {
 
 impl Decoder {
     pub fn new(config: ObjectTransmissionInformation) -> Decoder {
-        let kt = int_div_ceil(config.transfer_length(), config.symbol_size() as u64);
-
-        let (kl, ks, zl, zs) = partition(kt, config.source_blocks());
-
-        let mut decoders = vec![];
-        for i in 0..zl {
-            decoders.push(SourceBlockDecoder::new(
-                i as u8,
-                &config,
-                u64::from(kl) * u64::from(config.symbol_size()),
-            ));
-        }
-
-        for i in zl..(zl + zs) {
-            decoders.push(SourceBlockDecoder::new(
-                i as u8,
-                &config,
-                u64::from(ks) * u64::from(config.symbol_size()),
-            ));
-        }
+        let block_decoders = config
+            .source_block_offsets()
+            .enumerate()
+            .map(|(i, range)| SourceBlockDecoder::new(i as u8, &config, range.end - range.start))
+            .collect();
 
         Decoder {
             config,
-            block_decoders: decoders,
-            blocks: vec![None; (zl + zs) as usize],
+            block_decoders,
+            blocks: vec![None; config.source_blocks() as usize],
         }
     }
 

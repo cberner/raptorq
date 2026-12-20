@@ -63,6 +63,7 @@ pub use crate::encoder::Encoder;
 pub use crate::encoder::EncoderBuilder;
 pub use crate::encoder::SourceBlockEncoder;
 pub use crate::encoder::SourceBlockEncodingPlan;
+#[allow(deprecated)]
 pub use crate::encoder::calculate_block_offsets;
 pub use crate::systematic_constants::extended_source_block_symbols;
 
