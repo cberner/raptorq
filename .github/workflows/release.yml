@@ -3,7 +3,7 @@ name: Release
 # Publishes raptorq to crates.io via Trusted Publishing (OIDC) on a `v*` tag push, after approval in
 # the `crates-io` environment. No crates.io token is stored anywhere: the job exchanges its OIDC
 # token for one that expires after 30 minutes and is revoked when the job ends.
-# The same tag also publishes the Python package to PyPI, from wheels.yml
+# Python releases use separate `python-v*` tags in wheels.yml.
 on:
   push:
     tags:
