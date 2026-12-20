@@ -1,7 +1,11 @@
 # RaptorQ - Changelog
 
 ## 3.0.0 - Unreleased
-* Allow encoders to take ownership of a `Vec<u8>` to avoid copying the input (breaking change)
+* Breaking change: `Encoder::new()`, `Encoder::with_defaults()`, `EncoderBuilder::build()`,
+  `SourceBlockEncoder::new()` and `SourceBlockEncoder::with_encoding_plan()` now take
+  `impl Into<Cow<'a, [u8]>>` to reuse owned buffers
+* Breaking change (`benchmarking`): `IntermediateSymbolDecoder::new()` requires HDPC rows in
+  RFC 6330 order and zero HDPC symbols
 * Reduce memory usage of encoding plans
 * Improve encoding and decoding performance
 
