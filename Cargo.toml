@@ -26,7 +26,7 @@ crate-type = ["lib"]
 serde = {version = "1.0.102", features=["std", "derive"], optional = true}
 
 [dev-dependencies]
-criterion = "0.5"
+criterion = "0.8.2"
 primal = "0.3"
 rand = "0.10.1"
 threadpool = "1.7"
