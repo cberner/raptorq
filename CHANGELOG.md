@@ -1,14 +1,16 @@
 # RaptorQ - Changelog
 
 ## 3.0.0 - Unreleased
-* Breaking change: `Encoder::new()`, `Encoder::with_defaults()`, `EncoderBuilder::build()`,
+Breaking changes:
+* `Encoder::new()`, `Encoder::with_defaults()`, `EncoderBuilder::build()`,
   `SourceBlockEncoder::new()` and `SourceBlockEncoder::with_encoding_plan()` now take
   `impl Into<Cow<'a, [u8]>>` to reuse owned buffers
-* Breaking change: `Encoder::get_encoded_packets()`, `SourceBlockEncoder::source_packets()`
+* `Encoder::get_encoded_packets()`, `SourceBlockEncoder::source_packets()`
   and `SourceBlockEncoder::repair_packets()` now return iterators instead of vectors
-* Breaking change: `Encoder::get_block_encoders()` now returns a slice instead of a vector reference
-* Breaking change: replace the `python` feature with a separate `raptorq-python` crate
-* Breaking change: `Encoder::new()` now requires the input length to match `transfer_length()`
+* `Encoder::get_block_encoders()` now returns a slice instead of a `&Vec`
+* `Encoder::new()` now requires the input length to match `transfer_length()`
+
+Other changes:
 * Deprecate `calculate_block_offsets()` in favor of `ObjectTransmissionInformation::source_block_offsets()`
 * Deprecate `EncoderBuilder::set_max_packet_size()` in favor of `set_max_symbol_size()`
 * Reduce memory usage of encoding plans
