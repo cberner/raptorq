@@ -1,6 +1,6 @@
 [project]
 name = "raptorq"
-requires-python = ">=3.8"
+requires-python = ">=3.11"
 dynamic = ["version"]
 classifiers = ["Development Status :: 4 - Beta",
     "License :: OSI Approved :: Apache Software License",
